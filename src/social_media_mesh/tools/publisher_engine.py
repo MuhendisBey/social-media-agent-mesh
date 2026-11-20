@@ -1,0 +1,469 @@
+"""Pluggable Publisher Engine (DryRun & Postiz) and ADK HITL confirmation gate."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+from abc import ABC, abstractmethod
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import httpx
+from google.adk.tools.tool_context import ToolContext
+
+from social_media_mesh.schemas import (
+    CampaignBundle,
+    IGReelScriptSchema,
+    LinkedInPostSchema,
+    MasterArticleSchema,
+    MediaBundleSchema,
+    XThreadSchema,
+)
+from social_media_mesh.settings import EnvSettings, RuntimeConfig, get_env_settings, load_runtime_config
+
+
+def _sanitize_slug(name: str) -> str:
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "-", name.strip()).strip("-")
+    return slug or "campaign"
+
+
+class PublisherInterface(ABC):
+    """Strategy interface enforcing strict sequential LinkedIn -> X -> Instagram publishing."""
+
+    mode_name: str = "abstract"
+
+    @abstractmethod
+    def publish_linkedin(self, campaign: CampaignBundle) -> dict[str, Any]:
+        """Publish the LinkedIn post."""
+
+    @abstractmethod
+    def publish_x(self, campaign: CampaignBundle) -> dict[str, Any]:
+        """Publish the X thread and rendered visual assets."""
+
+    @abstractmethod
+    def publish_instagram(self, campaign: CampaignBundle) -> dict[str, Any]:
+        """Publish or stage the Instagram Reel campaign."""
+
+    def publish_all(self, campaign: CampaignBundle) -> dict[str, Any]:
+        """Publish sequentially in strict order: LinkedIn -> X -> Instagram."""
+        sequence = ["linkedin", "x", "instagram"]
+        results = {
+            "linkedin": self.publish_linkedin(campaign),
+            "x": self.publish_x(campaign),
+            "instagram": self.publish_instagram(campaign),
+        }
+        return {
+            "status": "published",
+            "mode": self.mode_name,
+            "sequence": sequence,
+            "results": results,
+        }
+
+
+class DryRunPublisher(PublisherInterface):
+    """Safe default publisher exporting `campaign_preview.md` and artifacts locally."""
+
+    mode_name = "dry_run"
+
+    def __init__(self, output_base_dir: str | Path = "outputs") -> None:
+        self.output_base_dir = Path(output_base_dir)
+        self._resolved_campaign_dir: Path | None = None
+
+    def _resolve_campaign_dir(self, campaign: CampaignBundle) -> Path:
+        if self._resolved_campaign_dir is not None:
+            return self._resolved_campaign_dir
+
+        media_dir_str = (campaign.media_bundle.output_dir or "").strip()
+        if media_dir_str:
+            candidate = Path(media_dir_str)
+            if candidate.is_dir():
+                self._resolved_campaign_dir = candidate
+                return candidate
+
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        slug = _sanitize_slug(campaign.project_name)
+        target = self.output_base_dir / f"{stamp}_{slug}"
+        target.mkdir(parents=True, exist_ok=True)
+        self._resolved_campaign_dir = target
+        return target
+
+    def _stage_asset(self, asset_path_str: str | None, target_dir: Path) -> str | None:
+        if not asset_path_str:
+            return None
+        src = Path(asset_path_str)
+        if not src.is_file():
+            return asset_path_str
+        dest = target_dir / src.name
+        if src.resolve() != dest.resolve():
+            shutil.copy2(src, dest)
+        return dest.name
+
+    def _write_campaign_preview(
+        self,
+        campaign: CampaignBundle,
+        target_dir: Path,
+    ) -> Path:
+        staged_code_imgs = [
+            self._stage_asset(path, target_dir) or path
+            for path in campaign.media_bundle.x_code_images
+        ]
+        staged_diagram = self._stage_asset(campaign.media_bundle.x_diagram_image, target_dir)
+        staged_comfy = self._stage_asset(campaign.media_bundle.ig_comfy_payload_path, target_dir)
+
+        lines: list[str] = [
+            f"# Campaign Preview: {campaign.project_name}",
+            "",
+            f"- **Generated (UTC):** {datetime.now(timezone.utc).isoformat()}",
+            "- **Publish Sequence:** `LinkedIn -> X -> Instagram`",
+            "- **Mode:** `dry_run`",
+            "",
+            "---",
+            "",
+            "## 1. LinkedIn Post",
+            "",
+            campaign.linkedin_draft.full_text.strip(),
+            "",
+            "**Key Takeaways:**",
+            *[f"- {item}" for item in campaign.linkedin_draft.key_takeaways],
+            "",
+            "---",
+            "",
+            "## 2. X (Twitter) Thread",
+            "",
+        ]
+
+        for idx, tweet in enumerate(campaign.x_draft.tweets):
+            lines.append(f"### Tweet {idx + 1} ({len(tweet)} chars)")
+            lines.append(tweet)
+            lines.append("")
+
+        if staged_code_imgs:
+            lines.append("### Rendered X Code Cards")
+            for img in staged_code_imgs:
+                lines.append(f"- `{img}`")
+            lines.append("")
+
+        if staged_diagram:
+            lines.append("### Rendered X Architecture Diagram")
+            lines.append(f"- `{staged_diagram}`")
+            lines.append("")
+
+        lines.extend(
+            [
+                "---",
+                "",
+                "## 3. Instagram Reel Script & Phase 2 ComfyUI Payload",
+                "",
+                f"**Total Duration:** {campaign.ig_script.total_duration_sec}s",
+                "",
+                f"**Caption:**\n\n{campaign.ig_script.caption}",
+                "",
+                f"**Hashtags:** {' '.join(campaign.ig_script.hashtags)}",
+                "",
+                f"**ComfyUI JSON Payload:** `{staged_comfy}`",
+                "",
+                "| Scene | Duration (s) | Voiceover | On-Screen Subtitle | Visual Directive |",
+                "| --- | --- | --- | --- | --- |",
+            ]
+        )
+
+        for scene in campaign.ig_script.scenes:
+            vo = scene.voiceover_line.replace("|", "\\|")
+            sub = scene.on_screen_subtitle.replace("|", "\\|")
+            vis = scene.visual_directive.replace("|", "\\|")
+            lines.append(
+                f"| {scene.scene_number} | {scene.duration_sec} | {vo} | {sub} | {vis} |"
+            )
+
+        if campaign.master_article is not None:
+            lines.extend(
+                [
+                    "",
+                    "---",
+                    "",
+                    f"## 4. Master Technical Article: {campaign.master_article.title}",
+                    "",
+                    campaign.master_article.full_markdown.strip(),
+                ]
+            )
+
+        preview_path = target_dir / "campaign_preview.md"
+        preview_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return preview_path
+
+    def publish_linkedin(self, campaign: CampaignBundle) -> dict[str, Any]:
+        target_dir = self._resolve_campaign_dir(campaign)
+        return {
+            "channel": "linkedin",
+            "status": "dry_run_staged",
+            "char_count": len(campaign.linkedin_draft.full_text),
+            "output_dir": str(target_dir),
+        }
+
+    def publish_x(self, campaign: CampaignBundle) -> dict[str, Any]:
+        target_dir = self._resolve_campaign_dir(campaign)
+        return {
+            "channel": "x",
+            "status": "dry_run_staged",
+            "tweet_count": len(campaign.x_draft.tweets),
+            "media_count": len(campaign.media_bundle.x_code_images)
+            + (1 if campaign.media_bundle.x_diagram_image else 0),
+            "output_dir": str(target_dir),
+        }
+
+    def publish_instagram(self, campaign: CampaignBundle) -> dict[str, Any]:
+        target_dir = self._resolve_campaign_dir(campaign)
+        return {
+            "channel": "instagram",
+            "status": "dry_run_staged",
+            "comfy_payload_path": campaign.media_bundle.ig_comfy_payload_path,
+            "output_dir": str(target_dir),
+        }
+
+    def publish_all(self, campaign: CampaignBundle) -> dict[str, Any]:
+        self._resolved_campaign_dir = None
+        output = super().publish_all(campaign)
+        target_dir = self._resolve_campaign_dir(campaign)
+        preview_path = self._write_campaign_preview(campaign, target_dir)
+
+        manifest_path = target_dir / "campaign_manifest.json"
+        output["preview_path"] = str(preview_path)
+        output["manifest_path"] = str(manifest_path)
+        manifest_path.write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")
+        return output
+
+
+class PostizPublisher(PublisherInterface):
+    """REST client publishing sequentially to a self-hosted or cloud Postiz instance."""
+
+    mode_name = "postiz"
+
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str,
+        post_type: str = "draft",
+        integration_ids: dict[str, str] | None = None,
+        timeout_sec: int = 30,
+        client: httpx.Client | None = None,
+    ) -> None:
+        if not base_url or not base_url.strip():
+            raise ValueError("PUBLISHER_BASE_URL must be configured for PostizPublisher.")
+        if not api_key or not api_key.strip() or api_key.startswith("YOUR_"):
+            raise ValueError("Valid PUBLISHER_API_KEY must be configured for PostizPublisher.")
+
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key.strip()
+        self.post_type = post_type
+        self.integration_ids = dict(integration_ids or {})
+        self.timeout_sec = timeout_sec
+        self._client = client
+
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": self.api_key}
+
+    def _get_client(self) -> tuple[httpx.Client, bool]:
+        if self._client is not None:
+            return self._client, False
+        return httpx.Client(timeout=self.timeout_sec), True
+
+    def _resolve_integration_id(self, channel: str) -> str:
+        configured = (self.integration_ids.get(channel) or "").strip()
+        if configured:
+            return configured
+
+        client, owns = self._get_client()
+        try:
+            resp = client.get(f"{self.base_url}/integrations", headers=self._headers())
+            resp.raise_for_status()
+            items = resp.json()
+        finally:
+            if owns:
+                client.close()
+
+        aliases = {"x": ("x", "twitter"), "linkedin": ("linkedin",), "instagram": ("instagram",)}
+        targets = aliases.get(channel, (channel,))
+        if isinstance(items, list):
+            for item in items:
+                ident = str(item.get("identifier", "")).lower()
+                name = str(item.get("name", "")).lower()
+                if any(alias in ident or alias in name for alias in targets):
+                    return str(item["id"])
+        raise RuntimeError(f"No Postiz integration found for channel '{channel}'.")
+
+    def _upload_media(self, file_path: str) -> dict[str, str] | None:
+        path = Path(file_path)
+        if not path.is_file() or path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".mp4"}:
+            return None
+
+        mime = "video/mp4" if path.suffix.lower() == ".mp4" else "image/png"
+        client, owns = self._get_client()
+        try:
+            with path.open("rb") as fh:
+                resp = client.post(
+                    f"{self.base_url}/upload",
+                    headers=self._headers(),
+                    files={"file": (path.name, fh, mime)},
+                )
+            resp.raise_for_status()
+            data = resp.json()
+            return {"id": str(data["id"]), "path": str(data["path"])}
+        finally:
+            if owns:
+                client.close()
+
+    def _create_post(self, integration_id: str, values: list[dict[str, Any]], provider_type: str) -> dict[str, Any]:
+        payload = {
+            "type": self.post_type,
+            "date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+            "shortLink": False,
+            "tags": [],
+            "posts": [
+                {
+                    "integration": {"id": integration_id},
+                    "value": values,
+                    "settings": {"__type": provider_type},
+                }
+            ],
+        }
+        client, owns = self._get_client()
+        try:
+            resp = client.post(
+                f"{self.base_url}/posts",
+                headers={**self._headers(), "Content-Type": "application/json"},
+                json=payload,
+            )
+            resp.raise_for_status()
+            return resp.json()
+        finally:
+            if owns:
+                client.close()
+
+    def publish_linkedin(self, campaign: CampaignBundle) -> dict[str, Any]:
+        integration_id = self._resolve_integration_id("linkedin")
+        values: list[dict[str, Any]] = [{"content": campaign.linkedin_draft.full_text, "image": []}]
+        response = self._create_post(integration_id, values, provider_type="linkedin")
+        return {"channel": "linkedin", "status": "submitted", "response": response}
+
+    def publish_x(self, campaign: CampaignBundle) -> dict[str, Any]:
+        integration_id = self._resolve_integration_id("x")
+        tweet_images: dict[int, list[dict[str, str]]] = {}
+
+        for snippet, img_path in zip(
+            campaign.x_draft.code_snippets,
+            campaign.media_bundle.x_code_images,
+        ):
+            uploaded = self._upload_media(img_path)
+            if uploaded:
+                tweet_images.setdefault(snippet.tweet_index, []).append(uploaded)
+
+        if campaign.media_bundle.x_diagram_image:
+            diag_uploaded = self._upload_media(campaign.media_bundle.x_diagram_image)
+            if diag_uploaded:
+                last_idx = max(0, len(campaign.x_draft.tweets) - 1)
+                tweet_images.setdefault(last_idx, []).append(diag_uploaded)
+
+        values = [
+            {"content": tweet, "image": tweet_images.get(idx, [])}
+            for idx, tweet in enumerate(campaign.x_draft.tweets)
+        ]
+        response = self._create_post(integration_id, values, provider_type="x")
+        return {"channel": "x", "status": "submitted", "response": response}
+
+    def publish_instagram(self, campaign: CampaignBundle) -> dict[str, Any]:
+        # v1.0 produces a Phase 2 ComfyUI JSON stub rather than an MP4 video asset.
+        return {
+            "channel": "instagram",
+            "status": "pending_phase2_video",
+            "comfy_payload_path": campaign.media_bundle.ig_comfy_payload_path,
+            "caption_preview": campaign.ig_script.caption,
+        }
+
+
+def create_publisher(config: RuntimeConfig, env: EnvSettings) -> PublisherInterface:
+    """Instantiate the configured PublisherInterface strategy."""
+    if config.publisher_mode == "dry_run":
+        return DryRunPublisher(output_base_dir=config.output_base_dir)
+    if config.publisher_mode == "postiz":
+        return PostizPublisher(
+            base_url=env.publisher_base_url or "",
+            api_key=env.publisher_api_key or "",
+            post_type=config.postiz.post_type,
+            integration_ids=config.postiz.integration_ids,
+            timeout_sec=config.postiz.timeout_sec,
+        )
+    raise ValueError(f"Unsupported publisher_mode: {config.publisher_mode}")
+
+
+def _build_campaign_from_state(state: dict[str, Any]) -> CampaignBundle:
+    master_raw = state.get("master_article")
+    master_article = MasterArticleSchema.model_validate(master_raw) if isinstance(master_raw, dict) else None
+    linkedin = LinkedInPostSchema.model_validate(state["linkedin_draft"])
+    x_draft = XThreadSchema.model_validate(state["x_draft"])
+    ig_script = IGReelScriptSchema.model_validate(state["ig_script"])
+    media_bundle = MediaBundleSchema.model_validate(state["media_bundle"])
+    project_name = (
+        state.get("project_name")
+        or (master_article.project_name if master_article else None)
+        or "campaign"
+    )
+    return CampaignBundle(
+        project_name=str(project_name),
+        master_article=master_article,
+        linkedin_draft=linkedin,
+        x_draft=x_draft,
+        ig_script=ig_script,
+        media_bundle=media_bundle,
+    )
+
+
+def _format_confirmation_preview(campaign: CampaignBundle, config: RuntimeConfig) -> tuple[str, dict[str, Any]]:
+    payload = {
+        "project_name": campaign.project_name,
+        "publisher_mode": config.publisher_mode,
+        "publish_sequence": ["linkedin", "x", "instagram"],
+        "linkedin_preview": campaign.linkedin_draft.full_text,
+        "x_tweets": campaign.x_draft.tweets,
+        "instagram_caption": campaign.ig_script.caption,
+        "media_bundle": campaign.media_bundle.model_dump(),
+    }
+    hint = (
+        f"Approve publishing '{campaign.project_name}' in mode '{config.publisher_mode}' "
+        f"(LinkedIn -> X -> Instagram)?\n\n"
+        f"- LinkedIn chars: {len(campaign.linkedin_draft.full_text)}\n"
+        f"- X tweets: {len(campaign.x_draft.tweets)} | code cards: {len(campaign.media_bundle.x_code_images)}\n"
+        f"- Diagram asset: {campaign.media_bundle.x_diagram_image or 'none'}\n"
+        f"- IG ComfyUI payload: {campaign.media_bundle.ig_comfy_payload_path}"
+    )
+    return hint, payload
+
+
+def publish_campaign(tool_context: ToolContext) -> dict[str, Any]:
+    """ADK tool executing the runtime-toggleable HITL gate and sequential publisher."""
+    config = load_runtime_config()
+    env = get_env_settings()
+    campaign = _build_campaign_from_state(dict(tool_context.state))
+
+    if not config.auto_approval:
+        confirmation = tool_context.tool_confirmation
+        if confirmation is None:
+            hint, preview_payload = _format_confirmation_preview(campaign, config)
+            tool_context.request_confirmation(hint=hint, payload=preview_payload)
+            return {
+                "status": "pending_confirmation",
+                "published": False,
+                "preview": preview_payload,
+            }
+        if not confirmation.confirmed:
+            return {
+                "status": "cancelled",
+                "published": False,
+                "reason": "Publishing declined by reviewer.",
+            }
+
+    publisher = create_publisher(config, env)
+    result = publisher.publish_all(campaign)
+    tool_context.state["publish_result"] = result
+    return result
