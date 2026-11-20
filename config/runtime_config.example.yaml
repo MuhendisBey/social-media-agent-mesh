@@ -131,5 +131,15 @@ postiz:
     x: ""
     instagram: ""
 
+# Automatic self-pruning retention policy for disk outputs & persistent ADK sessions/artifacts
+# Set any numeric limit to 0 to disable that specific bound.
+storage:
+  max_campaigns: 20
+  max_age_days: 14
+  max_total_mb: 500
+  max_adk_sessions: 20
+  adk_session_max_age_days: 14
+  cleanup_on_reject: true
+
 # Base output directory for generated assets & dry-run previews
 output_base_dir: "outputs"

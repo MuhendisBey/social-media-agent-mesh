@@ -11,5 +11,6 @@ services:
     volumes:
       - ./config:/app/config:ro
       - ./outputs:/app/outputs:rw
+      - ./data:/app/data:rw
     mem_limit: 512m
     restart: unless-stopped

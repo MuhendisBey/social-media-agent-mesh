@@ -23,6 +23,7 @@ from social_media_mesh.schemas import (
     XThreadSchema,
 )
 from social_media_mesh.settings import EnvSettings, RuntimeConfig, get_env_settings, load_runtime_config
+from social_media_mesh.tools.storage_retention import cleanup_rejected_campaign_dir
 
 
 def _sanitize_slug(name: str) -> str:
@@ -496,10 +497,17 @@ async def publish_campaign(tool_context: ToolContext) -> dict[str, Any]:
                 "preview": preview_payload,
             }
         if not confirmation.confirmed:
+            cleaned = False
+            if config.storage.cleanup_on_reject:
+                cleaned = cleanup_rejected_campaign_dir(
+                    campaign.media_bundle.output_dir,
+                    config.output_base_dir,
+                )
             return {
                 "status": "cancelled",
                 "published": False,
                 "reason": "Publishing declined by reviewer.",
+                "cleaned_output_dir": cleaned,
             }
 
     publisher = create_publisher(config, env)

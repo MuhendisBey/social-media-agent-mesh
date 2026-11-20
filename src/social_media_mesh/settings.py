@@ -122,6 +122,17 @@ class PostizConfig(BaseModel):
     )
 
 
+class StorageRetentionConfig(BaseModel):
+    """Automatic retention limits preventing unbounded growth of outputs and ADK artifacts."""
+
+    max_campaigns: int = Field(default=20, ge=0)
+    max_age_days: int = Field(default=14, ge=0)
+    max_total_mb: int = Field(default=500, ge=0)
+    max_adk_sessions: int = Field(default=20, ge=0)
+    adk_session_max_age_days: int = Field(default=14, ge=0)
+    cleanup_on_reject: bool = Field(default=True)
+
+
 class RuntimeConfig(BaseModel):
     """Hot-reloaded runtime flags and model/voice configuration."""
 
@@ -179,6 +190,7 @@ class RuntimeConfig(BaseModel):
     mermaid_renderer: MermaidRendererConfig = Field(default_factory=MermaidRendererConfig)
     custom_sensitive_terms: list[str] = Field(default_factory=list)
     postiz: PostizConfig = Field(default_factory=PostizConfig)
+    storage: StorageRetentionConfig = Field(default_factory=StorageRetentionConfig)
     output_base_dir: str = Field(default="outputs")
 
     @field_validator("thinking_levels", mode="before")

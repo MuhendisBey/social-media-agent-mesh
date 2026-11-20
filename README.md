@@ -139,7 +139,7 @@ pytest -v
 
 ## Thin-Container Docker Deployment
 
-The `Dockerfile` builds on `python:3.12-slim` with `git` and `fonts-dejavu-core`, runs as non-root user `appuser`, mounts `./config` and `./outputs`, and exposes `adk web` on port `8000`:
+The `Dockerfile` builds on `python:3.12-slim` with `git` and `fonts-dejavu-core`, runs as non-root user `appuser`, persists ADK SQLite sessions and `FileArtifactService` artifacts in `./data:/app/data` (with automatic `storage:` self-pruning retention in `runtime_config.yaml`), mounts `./config` and `./outputs`, and exposes `adk web` on port `8000`:
 
 ```bash
 docker compose up --build -d

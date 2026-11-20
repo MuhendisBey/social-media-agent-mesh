@@ -19,6 +19,10 @@ from social_media_mesh.schemas import (
 )
 from social_media_mesh.settings import load_runtime_config
 from social_media_mesh.tools.media_engine import create_media_engine
+from social_media_mesh.tools.storage_retention import (
+    prune_adk_sessions_and_artifacts,
+    prune_output_campaigns,
+)
 from social_media_mesh.tools.x_asset_renderer import render_code_cards, render_mermaid_diagram
 
 
@@ -127,11 +131,25 @@ class MediaProductionAgent(BaseAgent):
             if bundle.artifact_names
             else ""
         )
+
+        out_prune = prune_output_campaigns(
+            cfg.output_base_dir,
+            cfg.storage,
+            protect_dirs={campaign_dir},
+        )
+        adk_prune = await prune_adk_sessions_and_artifacts(ctx, cfg.storage)
+        prune_note = (
+            f" Pruned {len(out_prune.removed_campaigns)} old campaign(s), "
+            f"{len(adk_prune.removed_sessions)} old session(s)."
+            if (out_prune.removed_campaigns or adk_prune.removed_sessions)
+            else ""
+        )
+
         summary = (
             f"Rendered media assets in `{bundle.output_dir}`: "
             f"{len(bundle.x_code_images)} code card PNG(s), "
             f"diagram={bundle.x_diagram_image or 'none'}, "
-            f"ComfyUI payload={bundle.ig_comfy_payload_path}.{artifacts_note}"
+            f"ComfyUI payload={bundle.ig_comfy_payload_path}.{artifacts_note}{prune_note}"
         )
         yield Event(
             author=self.name,

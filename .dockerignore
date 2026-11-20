@@ -9,6 +9,7 @@ settings.yaml
 *.db
 *.sqlite*
 outputs/
+data/
 tmp_repos/
 .agent_workspace/
 .venv/

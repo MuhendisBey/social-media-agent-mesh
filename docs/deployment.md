@@ -54,9 +54,9 @@ social-media-agent-mesh-ops/
 ├── justfile                        # Operational CLI (deploy, sync-config, rollback, edit-secrets)
 └── stacks/
     └── social-media-mesh/
-        ├── compose.yaml            # Pulls pinned GHCR tag, mounts runtime_config.yaml (:ro) & outputs/
+        ├── compose.yaml            # Pulls pinned GHCR tag, mounts runtime_config.yaml (:ro), outputs/, & data/
         ├── version.env             # Pinned IMAGE_TAG, APP_PORT, GHCR_OWNER
-        ├── runtime_config.yaml     # Live hot-reloaded agent & publisher configuration
+        ├── runtime_config.yaml     # Live hot-reloaded agent, publisher, and storage retention policy
         └── secrets.env.sops        # SOPS + age encrypted GEMINI_API_KEY & Postiz credentials
 ```
 
@@ -101,9 +101,10 @@ just rollback v1.0.0
 
 ## 4. Container, Network & GHCR Hardening
 
-1. **Non-Root Container & Zero Docker Socket:**
-   - [`Dockerfile`](../Dockerfile) builds on `python:3.12-slim` with `git` and `fonts-dejavu-core`, runs as UID `1000` (`appuser`), and binds `adk web --host 0.0.0.0 --port 8000 /app/src`.
-   - The compose stack does **not** mount `/var/run/docker.sock`, mounts `runtime_config.yaml` read-only (`:ro`), caps container memory (`mem_limit: 512m`), and keeps `.env` at `0600` permissions on the host.
+1. **Non-Root Container, Persistent State & Zero Docker Socket:**
+   - [`Dockerfile`](../Dockerfile) builds on `python:3.12-slim` with `git` and `fonts-dejavu-core`, runs as UID `1000` (`appuser`), and binds `adk web --host 0.0.0.0 --port 8000 --session_service_uri sqlite:////app/data/sessions.db --artifact_service_uri file:///app/data/artifacts /app/src`.
+   - Persistent `/app/data` (ADK SQLite sessions & `FileArtifactService` previews) and `/app/outputs` are automatically bounded by hot-reloadable `storage:` retention limits (`max_campaigns`, `max_age_days`, `max_total_mb`, `max_adk_sessions`, `adk_session_max_age_days`, `cleanup_on_reject`).
+   - The compose stack does **not** mount `/var/run/docker.sock`, mounts `runtime_config.yaml` read-only (`:ro`), and keeps `.env` at `0600` permissions on the host.
 2. **LAN IP Isolation via `deploy.local.env`:**
    - Real SSH hosts (`DEPLOY_HOST`), stack directories (`DEPLOY_DIR`), and SSH key paths (`SSH_KEY`) live in gitignored `deploy.local.env` copied from `deploy.local.env.example` (`deploy@192.0.2.10` doc placeholder), keeping even private LAN IPs out of Git history.
 3. **Unauthenticated `adk web` Exposure Warning:**

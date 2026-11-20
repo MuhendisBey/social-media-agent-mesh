@@ -20,13 +20,13 @@ COPY src ./src
 COPY config/runtime_config.example.yaml ./config/runtime_config.example.yaml
 
 RUN pip install --no-cache-dir . \
-    && mkdir -p /app/config /app/outputs \
+    && mkdir -p /app/config /app/outputs /app/data/artifacts \
     && chown -R appuser:appuser /app
 
 USER appuser
 
-VOLUME ["/app/config", "/app/outputs"]
+VOLUME ["/app/config", "/app/outputs", "/app/data"]
 
 EXPOSE 8000
 
-CMD ["adk", "web", "--host", "0.0.0.0", "--port", "8000", "/app/src"]
+CMD ["adk", "web", "--host", "0.0.0.0", "--port", "8000", "--session_service_uri", "sqlite:////app/data/sessions.db", "--artifact_service_uri", "file:///app/data/artifacts", "/app/src"]
