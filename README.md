@@ -12,6 +12,14 @@ Given a GitHub repository URL or local directory path, `socialMedia-agent-mesh`:
 
 ---
 
+## Documentation
+
+- [Architecture Specification & Engineering Guide](docs/architecture.md) — C4 diagrams, ADK role/invariant matrix, `session.state` contracts, and Phase 2 `MediaEngineInterface` hook.
+- [Deployment & GitOps Guide](docs/deployment.md) — Dual-repo GitOps workflow, SOPS + `age` secret delivery, zero-restart `sync-config`, and container/GHCR hardening.
+- [Architectural Decision Records (ADRs)](docs/architectural_decisions.md) — Rationale for the `src/social_media_mesh/` layout, independent sibling repos, thin rendering, and ADK `output_schema` isolation.
+
+---
+
 ## ADK Orchestration Topology
 
 ```text
