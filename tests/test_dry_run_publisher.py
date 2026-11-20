@@ -1,0 +1,190 @@
+"""Unit tests for DryRunPublisher, sequential order, and HITL confirmation gate."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from social_media_mesh.schemas import (
+    CampaignBundle,
+    CodeSnippetSpec,
+    IGReelScriptSchema,
+    IGSceneSpec,
+    LinkedInPostSchema,
+    MasterArticleSchema,
+    MediaBundleSchema,
+    XThreadSchema,
+)
+from social_media_mesh.tools.media_engine import ComfyStubEngine
+from social_media_mesh.tools.publisher_engine import DryRunPublisher, publish_campaign
+from social_media_mesh.tools.x_asset_renderer import render_code_card_png
+
+
+@dataclass
+class _DummyConfirmation:
+    confirmed: bool
+    payload: Any = None
+
+
+class _DummyToolContext:
+    def __init__(self, state: dict[str, Any], confirmation: _DummyConfirmation | None = None) -> None:
+        self.state = state
+        self.tool_confirmation = confirmation
+        self.actions = SimpleNamespace(escalate=False)
+        self.confirmation_calls: list[dict[str, Any]] = []
+
+    def request_confirmation(self, *, hint: str | None = None, payload: Any | None = None) -> None:
+        self.confirmation_calls.append({"hint": hint, "payload": payload})
+
+
+def _make_sample_campaign(asset_dir: Path) -> CampaignBundle:
+    code_img = render_code_card_png(
+        CodeSnippetSpec(
+            tweet_index=0,
+            language="python",
+            code="def run_pipeline() -> str:\n    return 'ok'",
+            caption="pipeline.py",
+        ),
+        asset_dir / "x_code_1_tweet_0.png",
+    )
+    ig_script = IGReelScriptSchema(
+        caption="How we eliminated Chromium from our social pipeline.",
+        hashtags=["#Python", "#Architecture"],
+        total_duration_sec=25,
+        scenes=[
+            IGSceneSpec(
+                scene_number=1,
+                duration_sec=10,
+                voiceover_line="Start with a deterministic BaseAgent.",
+                on_screen_subtitle="Deterministic BaseAgent",
+                visual_directive="Show architecture diagram slide",
+            )
+        ],
+        comfy_background_prompt="Clean dark server rack blueprint, minimal depth of field",
+    )
+    comfy_path = ComfyStubEngine().generate_reel_assets(ig_script, asset_dir, "demo-repo")
+
+    return CampaignBundle(
+        project_name="demo-repo",
+        master_article=MasterArticleSchema(
+            project_name="demo-repo",
+            title="Zero-Chromium Content Mesh",
+            problem_statement="Headless browsers consume too much RAM.",
+            architecture_overview="Sequential ADK pipeline with deterministic BaseAgents.",
+            tech_stack=["Python 3.12", "google-adk", "Pillow"],
+            key_code_highlights=["BaseAgent deterministic ingestion"],
+            mermaid_architecture_diagram="flowchart LR\n  A-->B",
+            full_markdown="# Zero-Chromium Content Mesh\n\nDeep architectural dive.",
+        ),
+        linkedin_draft=LinkedInPostSchema(
+            hook="We kept our container under 150 MB.",
+            body="Swapping browser screenshots for Pygments+Pillow saved 400 MB.",
+            key_takeaways=["Use BaseAgent for deterministic work"],
+            hashtags=["#Python", "#ADK"],
+            full_text="We kept our container under 150 MB.\n\nSwapping browser screenshots saved 400 MB.",
+        ),
+        x_draft=XThreadSchema(
+            tweets=["1/ Building a <150 MB multi-agent pipeline with Google ADK."],
+            code_snippets=[
+                CodeSnippetSpec(
+                    tweet_index=0,
+                    language="python",
+                    code="def run_pipeline() -> str:\n    return 'ok'",
+                    caption="pipeline.py",
+                )
+            ],
+            mermaid_diagram="flowchart LR\n  A-->B",
+        ),
+        ig_script=ig_script,
+        media_bundle=MediaBundleSchema(
+            output_dir=str(asset_dir),
+            x_code_images=[str(code_img)],
+            x_diagram_image=None,
+            ig_comfy_payload_path=str(comfy_path),
+        ),
+    )
+
+
+def test_dry_run_publisher_writes_preview_and_manifest(tmp_path: Path) -> None:
+    campaign_dir = tmp_path / "20261119_demo-repo"
+    campaign = _make_sample_campaign(campaign_dir)
+    publisher = DryRunPublisher(output_base_dir=tmp_path)
+
+    result = publisher.publish_all(campaign)
+
+    assert result["mode"] == "dry_run"
+    assert result["sequence"] == ["linkedin", "x", "instagram"]
+    assert result["results"]["linkedin"]["status"] == "dry_run_staged"
+    assert result["results"]["x"]["status"] == "dry_run_staged"
+    assert result["results"]["instagram"]["status"] == "dry_run_staged"
+
+    preview_file = Path(result["preview_path"])
+    manifest_file = Path(result["manifest_path"])
+    assert preview_file.is_file()
+    assert manifest_file.is_file()
+
+    preview_text = preview_file.read_text(encoding="utf-8")
+    assert "Zero-Chromium Content Mesh" in preview_text
+    assert "We kept our container under 150 MB." in preview_text
+    assert "x_code_1_tweet_0.png" in preview_text
+    assert "ig_comfy_payload.json" in preview_text
+
+    manifest_data = json.loads(manifest_file.read_text(encoding="utf-8"))
+    assert manifest_data["sequence"] == ["linkedin", "x", "instagram"]
+
+
+def test_publish_campaign_hitl_gate_and_auto_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    campaign_dir = tmp_path / "assets"
+    campaign = _make_sample_campaign(campaign_dir)
+
+    cfg_path = tmp_path / "runtime_config.yaml"
+    cfg_path.write_text(
+        f"auto_approval: false\npublisher_mode: dry_run\noutput_base_dir: {tmp_path}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RUNTIME_CONFIG_PATH", str(cfg_path))
+    monkeypatch.setenv("OUTPUT_BASE_DIR", str(tmp_path))
+
+    base_state = {
+        "project_name": campaign.project_name,
+        "master_article": campaign.master_article.model_dump() if campaign.master_article else None,
+        "linkedin_draft": campaign.linkedin_draft.model_dump(),
+        "x_draft": campaign.x_draft.model_dump(),
+        "ig_script": campaign.ig_script.model_dump(),
+        "media_bundle": campaign.media_bundle.model_dump(),
+    }
+
+    # 1. auto_approval=False and no confirmation yet -> requests confirmation
+    ctx_pending = _DummyToolContext(dict(base_state), confirmation=None)
+    res_pending = publish_campaign(ctx_pending)  # type: ignore[arg-type]
+    assert res_pending["status"] == "pending_confirmation"
+    assert len(ctx_pending.confirmation_calls) == 1
+
+    # 2. User declines confirmation -> cancelled
+    ctx_declined = _DummyToolContext(dict(base_state), confirmation=_DummyConfirmation(confirmed=False))
+    res_declined = publish_campaign(ctx_declined)  # type: ignore[arg-type]
+    assert res_declined["status"] == "cancelled"
+    assert res_declined["published"] is False
+
+    # 3. User approves confirmation -> publishes sequentially
+    ctx_approved = _DummyToolContext(dict(base_state), confirmation=_DummyConfirmation(confirmed=True))
+    res_approved = publish_campaign(ctx_approved)  # type: ignore[arg-type]
+    assert res_approved["status"] == "published"
+    assert res_approved["sequence"] == ["linkedin", "x", "instagram"]
+
+    # 4. Hot-reload auto_approval=True -> publishes directly without confirmation
+    cfg_path.write_text(
+        f"auto_approval: true\npublisher_mode: dry_run\noutput_base_dir: {tmp_path}\n",
+        encoding="utf-8",
+    )
+    ctx_auto = _DummyToolContext(dict(base_state), confirmation=None)
+    res_auto = publish_campaign(ctx_auto)  # type: ignore[arg-type]
+    assert res_auto["status"] == "published"
+    assert len(ctx_auto.confirmation_calls) == 0

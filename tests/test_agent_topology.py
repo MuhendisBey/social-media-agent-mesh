@@ -1,0 +1,219 @@
+"""Topology, ADK invariant, and deterministic BaseAgent runner tests."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from google.adk.agents import BaseAgent, LlmAgent, LoopAgent, ParallelAgent, SequentialAgent
+from google.adk.models import LlmRequest
+from google.adk.runners import InMemoryRunner
+from google.genai import types
+
+from social_media_mesh.agent import root_agent
+from social_media_mesh.prompts import (
+    build_auditor_instruction,
+    build_ig_director_instruction,
+    build_linkedin_instruction,
+    build_publisher_instruction,
+    build_revision_instruction,
+    build_tech_writer_instruction,
+    build_x_thread_instruction,
+    make_runtime_model_callback,
+)
+from social_media_mesh.sub_agents.media_agent import MediaProductionAgent
+from social_media_mesh.sub_agents.qa_loop import DeterministicSecurityAgent
+from social_media_mesh.sub_agents.repo_ingestor_agent import RepoIngestorAgent
+
+
+def _walk_agents(agent: BaseAgent) -> list[BaseAgent]:
+    found = [agent]
+    for sub in getattr(agent, "sub_agents", []) or []:
+        found.extend(_walk_agents(sub))
+    return found
+
+
+def test_root_agent_topology_order_and_types() -> None:
+    assert isinstance(root_agent, SequentialAgent)
+    assert root_agent.name == "SocialMediaPipeline"
+
+    stage_names = [a.name for a in root_agent.sub_agents]
+    assert stage_names == [
+        "RepoIngestorAgent",
+        "TechWriterAgent",
+        "ContentAdaptationStage",
+        "MediaProductionAgent",
+        "QARefinementLoop",
+        "PublishingHouse",
+    ]
+
+    assert isinstance(root_agent.sub_agents[0], RepoIngestorAgent)
+    assert isinstance(root_agent.sub_agents[1], LlmAgent)
+    assert isinstance(root_agent.sub_agents[2], ParallelAgent)
+    assert isinstance(root_agent.sub_agents[3], MediaProductionAgent)
+    assert isinstance(root_agent.sub_agents[4], LoopAgent)
+    assert root_agent.sub_agents[4].max_iterations == 3
+    assert isinstance(root_agent.sub_agents[5], LlmAgent)
+
+    qa_sub_names = [a.name for a in root_agent.sub_agents[4].sub_agents]
+    assert qa_sub_names == [
+        "DeterministicSecurityAgent",
+        "FinalIronerAuditor",
+        "RevisionAgent",
+    ]
+    assert isinstance(root_agent.sub_agents[4].sub_agents[0], DeterministicSecurityAgent)
+
+
+def test_no_llm_agent_combines_output_schema_and_tools() -> None:
+    all_agents = _walk_agents(root_agent)
+    llm_agents = [a for a in all_agents if isinstance(a, LlmAgent)]
+    assert len(llm_agents) == 7
+
+    for agent in llm_agents:
+        has_schema = agent.output_schema is not None
+        has_tools = bool(agent.tools)
+        assert not (has_schema and has_tools), (
+            f"ADK invariant violated on {agent.name}: cannot combine output_schema and tools."
+        )
+
+
+async def test_deterministic_base_agents_run_via_adk_runner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "mini-proj"
+    repo.mkdir()
+    (repo / "README.md").write_text("# Mini Proj\nThin Python service.", encoding="utf-8")
+    (repo / "app.py").write_text("def ping() -> str:\n    return 'pong'\n", encoding="utf-8")
+
+    out_dir = tmp_path / "outputs"
+    cfg_path = tmp_path / "runtime_config.yaml"
+    cfg_path.write_text(
+        "\n".join(
+            [
+                "auto_approval: false",
+                "publisher_mode: dry_run",
+                "content_language: tr",
+                f"output_base_dir: {out_dir}",
+                "mermaid_renderer:",
+                "  url: http://127.0.0.1:9/unreachable",
+                "  timeout_sec: 1",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RUNTIME_CONFIG_PATH", str(cfg_path))
+    monkeypatch.setenv("OUTPUT_BASE_DIR", str(out_dir))
+
+    # 1. Run RepoIngestorAgent via ADK InMemoryRunner
+    ingestor_runner = InMemoryRunner(agent=RepoIngestorAgent(), app_name="test_app")
+    session = await ingestor_runner.session_service.create_session(
+        app_name="test_app", user_id="u1"
+    )
+    events = [
+        ev
+        async for ev in ingestor_runner.run_async(
+            user_id="u1",
+            session_id=session.id,
+            new_message=types.Content(role="user", parts=[types.Part(text=str(repo))]),
+        )
+    ]
+    assert events
+    updated_session = await ingestor_runner.session_service.get_session(
+        app_name="test_app", user_id="u1", session_id=session.id
+    )
+    assert updated_session is not None
+    assert updated_session.state["project_name"] == "mini-proj"
+    assert "def ping()" in updated_session.state["repo_context"]
+
+    # 2. Seed drafts & run MediaProductionAgent + DeterministicSecurityAgent via Runner
+    stage_pipeline = SequentialAgent(
+        name="DeterministicStages",
+        sub_agents=[MediaProductionAgent(), DeterministicSecurityAgent()],
+    )
+    media_runner = InMemoryRunner(agent=stage_pipeline, app_name="test_media")
+    media_session = await media_runner.session_service.create_session(
+        app_name="test_media",
+        user_id="u1",
+        state={
+            "project_name": "mini-proj",
+            "linkedin_draft": {
+                "hook": "Mini Proj mimarisi.",
+                "body": "Hafif container ile 150 MB altinda calisiyor.",
+                "key_takeaways": ["Sifir tarayici bagimliligi"],
+                "hashtags": ["#Python"],
+                "full_text": "Mini Proj mimarisi.\n\nHafif container ile 150 MB altinda calisiyor.",
+            },
+            "x_draft": {
+                "tweets": ["1/ Mini Proj mimarisi."],
+                "code_snippets": [
+                    {
+                        "tweet_index": 0,
+                        "language": "python",
+                        "code": "def ping() -> str:\n    return 'pong'",
+                        "caption": "app.py",
+                    }
+                ],
+                "mermaid_diagram": "flowchart LR\n  A-->B",
+            },
+            "ig_script": {
+                "caption": "Kisa teknik ozet.",
+                "hashtags": ["#Python"],
+                "total_duration_sec": 15,
+                "scenes": [
+                    {
+                        "scene_number": 1,
+                        "duration_sec": 15,
+                        "voiceover_line": "Basit ve hizli.",
+                        "on_screen_subtitle": "Basit mimari",
+                        "visual_directive": "Kod karti goster",
+                    }
+                ],
+                "comfy_background_prompt": "Dark minimal abstract grid",
+            },
+        },
+    )
+    _ = [
+        ev
+        async for ev in media_runner.run_async(
+            user_id="u1",
+            session_id=media_session.id,
+            new_message=types.Content(role="user", parts=[types.Part(text="render")]),
+        )
+    ]
+    final_media_session = await media_runner.session_service.get_session(
+        app_name="test_media", user_id="u1", session_id=media_session.id
+    )
+    assert final_media_session is not None
+    bundle = final_media_session.state["media_bundle"]
+    assert len(bundle["x_code_images"]) == 1
+    assert Path(bundle["x_code_images"][0]).is_file()
+    assert bundle["x_diagram_image"].endswith("x_architecture.mmd")
+    assert Path(bundle["ig_comfy_payload_path"]).is_file()
+    assert final_media_session.state["security_scan_report"]["passed"] is True
+
+    # 3. Verify InstructionProviders and before_model_callback inject hot-reloaded config
+    class _FakeCtx:
+        state = final_media_session.state
+
+    for builder in (
+        build_tech_writer_instruction,
+        build_linkedin_instruction,
+        build_x_thread_instruction,
+        build_ig_director_instruction,
+        build_auditor_instruction,
+        build_revision_instruction,
+        build_publisher_instruction,
+    ):
+        text = builder()(_FakeCtx())  # type: ignore[arg-type]
+        assert "`tr`" in text or "mini-proj" in text
+
+    req = LlmRequest(model="old-model", config=types.GenerateContentConfig(temperature=0.2))
+    cb = make_runtime_model_callback("tech_writer")
+    assert cb(None, req) is None  # type: ignore[arg-type]
+    assert req.model == "gemini-4-hydrogen"
+    assert req.config is not None
+    assert req.config.thinking_config is not None
+    assert req.config.thinking_config.thinking_level == types.ThinkingLevel.HIGH
+    assert req.config.temperature == 0.2
+
