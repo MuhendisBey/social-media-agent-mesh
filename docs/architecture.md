@@ -81,12 +81,12 @@ Google ADK / Gemini restricts tool calling when `output_schema` is enforced on t
 
 | Stage | Agent Name | ADK Type | Config Role | Default `thinking_level` | `output_schema` | `tools` | State Written |
 |---|---|---|---|---|---|---|---|
-| 1 | `RepoIngestorAgent` | `BaseAgent` | — | — | None | None | `repo_source`, `project_name`, `repo_context` |
+| 1 | `RepoIngestorAgent` | `BaseAgent` | — | — | None | None | `repo_source`, `project_name`, `repo_context`, `story_mode`, `user_brief` |
 | 2 | `TechWriterAgent` | `LlmAgent` | `tech_writer` | `high` | `MasterArticleSchema` | **None** | `master_article` |
 | 3a | `LinkedInEditor` | `LlmAgent` | `linkedin_editor` | `low` | `LinkedInPostSchema` | **None** | `linkedin_draft` |
 | 3b | `XThreadEditor` | `LlmAgent` | `x_thread_editor` | `low` | `XThreadSchema` | **None** | `x_draft` |
 | 3c | `IGDirector` | `LlmAgent` | `ig_director` | `low` | `IGReelScriptSchema` | **None** | `ig_script` |
-| 4 | `MediaProductionAgent` | `BaseAgent` | — | — | None | None | `media_bundle` |
+| 4 | `MediaProductionAgent` | `BaseAgent` | — | — | None | None | `media_bundle` (+ ADK Artifacts) |
 | 5a | `DeterministicSecurityAgent` | `BaseAgent` | — | — | None | None | `security_scan_report` |
 | 5b | `FinalIronerAuditor` | `LlmAgent` | `final_ironer_auditor` | `low` | **None** | `approve_and_exit_loop`, `record_qa_feedback` | `qa_approved`, `qa_feedback` |
 | 5c | `RevisionAgent` | `LlmAgent` | `revision_agent` | `low` | **None** | `update_linkedin_draft`, `update_x_draft`, `update_ig_script` | Flagged draft keys |
@@ -101,6 +101,8 @@ Google ADK / Gemini restricts tool calling when `output_schema` is enforced on t
 | Key | Producer | Pydantic v2 Contract (`schemas.py`) | Primary Consumers |
 |---|---|---|---|
 | `repo_source` | `RepoIngestorAgent` | `str` | Diagnostics |
+| `story_mode` | `RepoIngestorAgent` | `str` (`hero_story`, `builder_log`, etc.) | All LLM editors & QA auditor |
+| `user_brief` | `RepoIngestorAgent` | `str` (optional prompt focus) | All LLM editors & QA auditor |
 | `project_name` | `RepoIngestorAgent` | `str` (sanitized slug) | `TechWriterAgent`, `MediaProductionAgent`, `PublishingHouse` |
 | `repo_context` | `RepoIngestorAgent` | `str` (budgeted Markdown) | `TechWriterAgent` |
 | `master_article` | `TechWriterAgent` | `MasterArticleSchema` | `LinkedInEditor`, `XThreadEditor`, `IGDirector`, `MediaProductionAgent`, `FinalIronerAuditor`, `DryRunPublisher` |
@@ -166,8 +168,10 @@ Configuration is split cleanly between **secrets** and **runtime policy** in [`s
 2. **`RuntimeConfig` (`load_runtime_config()`):** Reads `config/runtime_config.yaml` (falling back to `config/runtime_config.example.yaml` if absent) **fresh from disk on every call with zero caching**.
 
 Every `LlmAgent` uses two runtime hooks defined in [`src/social_media_mesh/prompts.py`](../src/social_media_mesh/prompts.py):
-- **`InstructionProvider` callables** (`build_*_instruction()`): Re-read `content_language`, `brand_voice`, `banned_hype_words`, `char_limits`, and `custom_sensitive_terms` on every turn and format `ctx.state` cleanly without brittle `{var}` template collisions.
+- **`InstructionProvider` callables** (`build_*_instruction()`): Re-read `content_language`, `brand_voice`, `banned_hype_words`, `char_limits`, `content_strategy` (agency pacing targets, `perspective`, and `story_modes` presets), and `custom_sensitive_terms` on every turn and format `ctx.state` cleanly without brittle `{var}` template collisions.
 - **`make_runtime_model_callback(role)` (`before_model_callback`)**: Re-reads `cfg.get_model(role)` and updates `llm_request.config.thinking_config` (`types.ThinkingConfig(thinking_level=...)`) in-place while preserving ADK's `response_schema` settings.
+
+In addition, `MediaProductionAgent` (before HITL) and `publish_campaign` (on dry-run publication) save PNG code cards, Mermaid diagrams, ComfyUI JSON, `campaign_preview.md`, and `campaign_manifest.json` via ADK's `ArtifactService` so operators can preview visual assets directly in the ADK Web UI **Artifacts** tab.
 
 ---
 

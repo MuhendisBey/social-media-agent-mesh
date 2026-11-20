@@ -64,11 +64,44 @@ thinking_levels:
   revision_agent: "low"
   publishing_house: "low"
 
-# Platform character constraints enforced by DeterministicSecurityAgent & editors
+# Platform hard constraints enforced by DeterministicSecurityAgent & editors
 char_limits:
   x_tweet_max: 280
-  linkedin_post_max: 3000
-  ig_caption_max: 2200
+  x_thread_max_tweets: 6
+  linkedin_post_max: 1600
+  ig_caption_max: 600
+
+# Social-media-agency pacing, perspective, and narrative mode presets
+content_strategy:
+  default_story_mode: "hero_story"
+  perspective: "first_person_builder"  # "first_person_builder" | "third_person_analyst"
+  linkedin_target_min_chars: 900
+  linkedin_target_max_chars: 1400
+  x_thread_min_tweets: 4
+  x_thread_max_tweets: 5
+  x_tweet_target_max_chars: 230
+  ig_reel_min_sec: 18
+  ig_reel_max_sec: 24
+  ig_reel_max_hard_sec: 30
+  ig_reel_target_scenes: 4
+  ig_caption_target_max_chars: 450
+  story_modes:
+    hero_story: >-
+      Hero's journey narrative arc: expectation/goal -> hitting a real code wall ->
+      'aha!' root-cause discovery -> concrete fix & single transferable engineering lesson.
+      Focus on ONE vivid story.
+    builder_log: >-
+      Build-in-public candid first-person engineering diary of what you built,
+      one real surprise/trade-off hit, and what worked.
+    lessons_learned: >-
+      High-bookmark listicle of 3 concrete surprises encountered while building/migrating,
+      crisp and scannable.
+    contrarian_hook: >-
+      Myth-busting opening challenging a common engineering assumption,
+      backed by one real code example from the repo.
+    deep_dive: >-
+      High-density senior systems architecture breakdown
+      (mechanics, control flow, trade-offs, invariants).
 
 # Repository ingestion budget & safety bounds
 repo_ingestion:

@@ -123,6 +123,10 @@ class MediaBundleSchema(BaseModel):
     ig_comfy_payload_path: str = Field(
         description="Path to ready-to-send Phase 2 ComfyUI JSON payload."
     )
+    artifact_names: list[str] = Field(
+        default_factory=list,
+        description="Artifact filenames saved to ADK ArtifactService for browser preview.",
+    )
 
 
 class SecurityScanReport(BaseModel):

@@ -105,3 +105,17 @@ def test_detects_x_tweet_and_platform_character_limits() -> None:
     assert any("x_draft.tweets[0]" in f and "281 > 280" in f for f in report.findings)
     assert any("linkedin_draft.full_text" in f and "305 > 300" in f for f in report.findings)
     assert any("ig_script.caption" in f and "210 > 200" in f for f in report.findings)
+
+
+def test_detects_linkedin_wall_of_text_x_thread_count_and_ig_duration() -> None:
+    li, x_draft, ig = _clean_drafts()
+    li.full_text = ("Single dense technical sentence without blank line breaks. " * 9).strip()
+    x_draft.tweets = [f"{i}/ Short technical point." for i in range(1, 8)]
+    ig.total_duration_sec = 38
+    ig.scenes[0].duration_sec = 38
+
+    report = scan_campaign_drafts(li, x_draft, ig, config=RuntimeConfig())
+    assert report.passed is False
+    assert any("paragraph breaks" in f for f in report.findings)
+    assert any("X thread max tweet count" in f for f in report.findings)
+    assert any("IG Reel hard duration ceiling" in f for f in report.findings)

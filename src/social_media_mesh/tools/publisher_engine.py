@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 from google.adk.tools.tool_context import ToolContext
+from google.genai import types
 
 from social_media_mesh.schemas import (
     CampaignBundle,
@@ -429,18 +430,54 @@ def _format_confirmation_preview(campaign: CampaignBundle, config: RuntimeConfig
         "instagram_caption": campaign.ig_script.caption,
         "media_bundle": campaign.media_bundle.model_dump(),
     }
+    artifacts_line = (
+        ", ".join(campaign.media_bundle.artifact_names)
+        if campaign.media_bundle.artifact_names
+        else "none"
+    )
     hint = (
         f"Approve publishing '{campaign.project_name}' in mode '{config.publisher_mode}' "
         f"(LinkedIn -> X -> Instagram)?\n\n"
         f"- LinkedIn chars: {len(campaign.linkedin_draft.full_text)}\n"
         f"- X tweets: {len(campaign.x_draft.tweets)} | code cards: {len(campaign.media_bundle.x_code_images)}\n"
         f"- Diagram asset: {campaign.media_bundle.x_diagram_image or 'none'}\n"
-        f"- IG ComfyUI payload: {campaign.media_bundle.ig_comfy_payload_path}"
+        f"- IG ComfyUI payload: {campaign.media_bundle.ig_comfy_payload_path}\n"
+        f"- ADK UI Artifacts ready for preview: {artifacts_line}"
     )
     return hint, payload
 
 
-def publish_campaign(tool_context: ToolContext) -> dict[str, Any]:
+async def _save_output_artifacts(
+    tool_context: ToolContext, result: dict[str, Any]
+) -> list[str]:
+    """Persist published markdown/JSON summaries as ADK UI artifacts when available."""
+    saved_names: list[str] = []
+    targets = (
+        ("preview_path", "text/markdown"),
+        ("manifest_path", "application/json"),
+    )
+    for result_key, mime_type in targets:
+        raw_path = result.get(result_key)
+        if not raw_path:
+            continue
+        path = Path(str(raw_path))
+        if not path.is_file():
+            continue
+        try:
+            await tool_context.save_artifact(
+                filename=path.name,
+                artifact=types.Part.from_bytes(
+                    data=path.read_bytes(), mime_type=mime_type
+                ),
+            )
+            saved_names.append(path.name)
+        except (AttributeError, ValueError):
+            # Unit tests with mock ToolContext or sessions without ArtifactService
+            continue
+    return saved_names
+
+
+async def publish_campaign(tool_context: ToolContext) -> dict[str, Any]:
     """ADK tool executing the runtime-toggleable HITL gate and sequential publisher."""
     config = load_runtime_config()
     env = get_env_settings()
@@ -467,5 +504,8 @@ def publish_campaign(tool_context: ToolContext) -> dict[str, Any]:
 
     publisher = create_publisher(config, env)
     result = publisher.publish_all(campaign)
+    saved_artifacts = await _save_output_artifacts(tool_context, result)
+    if saved_artifacts:
+        result["artifacts"] = saved_artifacts
     tool_context.state["publish_result"] = result
     return result

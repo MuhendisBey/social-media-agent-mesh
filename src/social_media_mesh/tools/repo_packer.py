@@ -226,6 +226,26 @@ class PackedRepository(BaseModel):
     markdown: str
 
 
+class ParsedUserRequest(BaseModel):
+    """Structured prompt components extracted from the user's message."""
+
+    repo_source: str | None = None
+    story_mode: str | None = None
+    user_brief: str = ""
+
+
+_STORY_MODE_DIRECTIVE_RE = re.compile(
+    r"(?i)\b(?:story[\s_-]*mode|hikaye[\s_-]*modu|mode)\s*[:=]\s*([^\|\n,;]+)"
+)
+_INLINE_STORY_MODE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("hero_story", re.compile(r"(?i)\bhero[\s_-]+story\b")),
+    ("builder_log", re.compile(r"(?i)\bbuilder[\s_-]+log\b")),
+    ("lessons_learned", re.compile(r"(?i)\blessons[\s_-]+learned\b")),
+    ("contrarian_hook", re.compile(r"(?i)\bcontrarian[\s_-]+hook\b")),
+    ("deep_dive", re.compile(r"(?i)\bdeep[\s_-]+dive\b")),
+)
+
+
 def is_remote_repo_url(source: str) -> bool:
     """Return True when source points to a remote Git URL."""
     stripped = source.strip()
@@ -254,6 +274,65 @@ def extract_repo_source(text: str) -> str | None:
         if candidate.is_dir():
             return str(candidate.resolve())
     return None
+
+
+def _strip_source_from_prompt(text: str, repo_source: str | None) -> str:
+    if not repo_source:
+        return text.strip()
+    updated = re.sub(re.escape(repo_source), " ", text.strip(), count=1)
+    if updated != text.strip():
+        return updated
+    if not is_remote_repo_url(repo_source):
+        target = Path(repo_source).resolve()
+        if Path(text.strip().strip("'\"")).expanduser().resolve() == target:
+            return ""
+        kept: list[str] = []
+        for token in re.split(r"\s+", text.strip()):
+            cleaned = token.strip("'\".,;:!?()[]{}<>")
+            if cleaned and ("/" in cleaned or "\\" in cleaned or cleaned.startswith(".")):
+                try:
+                    if Path(cleaned).expanduser().resolve() == target:
+                        continue
+                except OSError:
+                    pass
+            kept.append(token)
+        return " ".join(kept)
+    return updated
+
+
+def parse_user_request(text: str) -> ParsedUserRequest:
+    """Extract `repo_source`, optional `story_mode` directive, and `user_brief`."""
+    if not text or not text.strip():
+        return ParsedUserRequest()
+
+    repo_source = extract_repo_source(text)
+    working = _strip_source_from_prompt(text, repo_source)
+
+    story_mode: str | None = None
+    directive_match = _STORY_MODE_DIRECTIVE_RE.search(working)
+    if directive_match:
+        story_mode = directive_match.group(1).strip().strip("'\"") or None
+        working = (
+            working[: directive_match.start()] + " " + working[directive_match.end() :]
+        )
+    else:
+        for mode_key, pattern in _INLINE_STORY_MODE_PATTERNS:
+            if pattern.search(working):
+                story_mode = mode_key
+                break
+
+    segments = [
+        seg.strip(" \t\r\n.,;:-")
+        for seg in re.split(r"[|\n]+", working)
+        if seg.strip(" \t\r\n.,;:-|")
+    ]
+    user_brief = " | ".join(segments)
+
+    return ParsedUserRequest(
+        repo_source=repo_source,
+        story_mode=story_mode,
+        user_brief=user_brief,
+    )
 
 
 def infer_project_name(source: str) -> str:

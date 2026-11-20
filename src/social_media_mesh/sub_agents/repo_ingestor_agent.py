@@ -10,7 +10,7 @@ from google.genai import types
 from typing_extensions import override
 
 from social_media_mesh.settings import load_runtime_config
-from social_media_mesh.tools.repo_packer import extract_repo_source, pack_repository
+from social_media_mesh.tools.repo_packer import pack_repository, parse_user_request
 
 
 def _extract_user_text(ctx: InvocationContext) -> str:
@@ -37,7 +37,8 @@ class RepoIngestorAgent(BaseAgent):
         self, ctx: InvocationContext
     ) -> AsyncGenerator[Event, None]:
         user_text = _extract_user_text(ctx)
-        source = ctx.session.state.get("repo_source") or extract_repo_source(user_text)
+        parsed = parse_user_request(user_text)
+        source = parsed.repo_source or ctx.session.state.get("repo_source")
 
         if not source:
             ctx.end_invocation = True
@@ -58,6 +59,10 @@ class RepoIngestorAgent(BaseAgent):
             return
 
         cfg = load_runtime_config()
+        requested_mode = parsed.story_mode or ctx.session.state.get("story_mode")
+        mode_key, _ = cfg.resolve_story_mode(requested_mode)
+        user_brief = parsed.user_brief or str(ctx.session.state.get("user_brief", "") or "")
+
         try:
             packed = pack_repository(
                 source,
@@ -76,10 +81,12 @@ class RepoIngestorAgent(BaseAgent):
             )
             return
 
+        brief_note = f", brief='{user_brief[:80]}'" if user_brief else ""
         summary = (
             f"Ingested `{packed.project_name}` ({len(packed.included_files)} files included, "
             f"{packed.skipped_files} excluded, {len(packed.markdown)} chars"
-            f"{', truncated to budget' if packed.truncated else ''})."
+            f"{', truncated to budget' if packed.truncated else ''}; "
+            f"story_mode=`{mode_key}`{brief_note})."
         )
         yield Event(
             author=self.name,
@@ -89,6 +96,8 @@ class RepoIngestorAgent(BaseAgent):
                     "repo_source": packed.source,
                     "project_name": packed.project_name,
                     "repo_context": packed.markdown,
+                    "story_mode": mode_key,
+                    "user_brief": user_brief,
                 }
             ),
         )

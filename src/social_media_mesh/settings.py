@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -19,6 +20,31 @@ PublisherModeStr = Literal["dry_run", "postiz"]
 MediaEngineModeStr = Literal["comfy_stub", "comfy_remote"]
 MermaidProviderStr = Literal["auto", "mermaid_ink", "kroki"]
 PostizPostTypeStr = Literal["draft", "now", "schedule"]
+PerspectiveStr = Literal["first_person_builder", "third_person_analyst"]
+
+DEFAULT_STORY_MODES: dict[str, str] = {
+    "hero_story": (
+        "Hero's journey narrative arc: expectation/goal -> hitting a real code wall -> "
+        "'aha!' root-cause discovery -> concrete fix & single transferable engineering lesson. "
+        "Focus on ONE vivid story."
+    ),
+    "builder_log": (
+        "Build-in-public candid first-person engineering diary of what you built, "
+        "one real surprise/trade-off hit, and what worked."
+    ),
+    "lessons_learned": (
+        "High-bookmark listicle of 3 concrete surprises encountered while building/migrating, "
+        "crisp and scannable."
+    ),
+    "contrarian_hook": (
+        "Myth-busting opening challenging a common engineering assumption, "
+        "backed by one real code example from the repo."
+    ),
+    "deep_dive": (
+        "High-density senior systems architecture breakdown "
+        "(mechanics, control flow, trade-offs, invariants)."
+    ),
+}
 
 
 class EnvSettings(BaseSettings):
@@ -44,8 +70,27 @@ class CharLimitsConfig(BaseModel):
     """Platform character budgets enforced during editing and QA."""
 
     x_tweet_max: int = Field(default=280, ge=1)
-    linkedin_post_max: int = Field(default=3000, ge=1)
-    ig_caption_max: int = Field(default=2200, ge=1)
+    x_thread_max_tweets: int = Field(default=6, ge=1)
+    linkedin_post_max: int = Field(default=1600, ge=1)
+    ig_caption_max: int = Field(default=600, ge=1)
+
+
+class ContentStrategyConfig(BaseModel):
+    """Social-media-agency narrative defaults, pacing targets, and story modes."""
+
+    default_story_mode: str = Field(default="hero_story")
+    perspective: PerspectiveStr = Field(default="first_person_builder")
+    linkedin_target_min_chars: int = Field(default=900, ge=100)
+    linkedin_target_max_chars: int = Field(default=1400, ge=200)
+    x_thread_min_tweets: int = Field(default=4, ge=1)
+    x_thread_max_tweets: int = Field(default=5, ge=1)
+    x_tweet_target_max_chars: int = Field(default=230, ge=80)
+    ig_reel_min_sec: int = Field(default=18, ge=5)
+    ig_reel_max_sec: int = Field(default=24, ge=10)
+    ig_reel_max_hard_sec: int = Field(default=30, ge=10)
+    ig_reel_target_scenes: int = Field(default=4, ge=1)
+    ig_caption_target_max_chars: int = Field(default=450, ge=80)
+    story_modes: dict[str, str] = Field(default_factory=lambda: dict(DEFAULT_STORY_MODES))
 
 
 class RepoIngestionConfig(BaseModel):
@@ -128,6 +173,7 @@ class RuntimeConfig(BaseModel):
         }
     )
     char_limits: CharLimitsConfig = Field(default_factory=CharLimitsConfig)
+    content_strategy: ContentStrategyConfig = Field(default_factory=ContentStrategyConfig)
     repo_ingestion: RepoIngestionConfig = Field(default_factory=RepoIngestionConfig)
     mermaid_renderer: MermaidRendererConfig = Field(default_factory=MermaidRendererConfig)
     custom_sensitive_terms: list[str] = Field(default_factory=list)
@@ -153,6 +199,31 @@ class RuntimeConfig(BaseModel):
     def get_thinking_level(self, role: str) -> ThinkingLevelStr:
         """Return configured Gemini thinking_level for an agent role."""
         return self.thinking_levels.get(role, "low")
+
+    def resolve_story_mode(self, requested_mode: str | None = None) -> tuple[str, str]:
+        """Resolve a requested or default story mode into `(mode_key, guidance)`."""
+        raw = (requested_mode or "").strip() or self.content_strategy.default_story_mode
+        normalized = re.sub(r"[\s-]+", "_", raw.lower()).strip("_")
+
+        modes = self.content_strategy.story_modes
+        if normalized in modes:
+            return normalized, modes[normalized]
+
+        alias_map = {
+            "hero": "hero_story",
+            "builder": "builder_log",
+            "lesson": "lessons_learned",
+            "contrarian": "contrarian_hook",
+            "deep": "deep_dive",
+        }
+        for prefix, canonical in alias_map.items():
+            if prefix in normalized and canonical in modes:
+                return canonical, modes[canonical]
+
+        return (
+            normalized or self.content_strategy.default_story_mode,
+            f"Follow this custom narrative mode requested by the author: {raw}",
+        )
 
 
 def get_env_settings() -> EnvSettings:

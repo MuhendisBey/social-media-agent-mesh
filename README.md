@@ -74,19 +74,24 @@ PUBLISHER_API_KEY=YOUR_PUBLISHER_API_KEY_HERE
 PUBLISHER_BASE_URL=https://postiz.example.com/api/public/v1
 ```
 
-Edit `config/runtime_config.yaml` to set `content_language` (`"en"`, `"tr"`, etc.), `brand_voice`, `default_model` (`gemini-4-hydrogen`), `custom_sensitive_terms`, and `char_limits`.
+Edit `config/runtime_config.yaml` to set `content_language` (`"en"`, `"tr"`, etc.), `brand_voice`, `default_model` (`gemini-4-hydrogen`), `custom_sensitive_terms`, `char_limits`, and `content_strategy` (storytelling presets and agency pacing targets).
 
 ---
 
 ## Running Locally with Google ADK
 
-### Option A: ADK Web UI (Recommended for HITL Approval)
+### Option A: ADK Web UI (Recommended for HITL Approval & Artifact Preview)
 Launch from the repository root pointing ADK at `src/` (see [docs/architectural_decisions.md](docs/architectural_decisions.md) for why `src/social_media_mesh/` is structured this way):
 ```bash
 adk web src
 ```
-Open the local URL printed by ADK, select `social_media_mesh`, and send a prompt such as:
-> `Create a campaign from https://github.com/example-org/sample-project`
+Open the local URL printed by ADK, select `social_media_mesh`, and send a prompt with optional inline `story mode` and focus brief overrides:
+> `https://github.com/example-org/sample-project`
+> `https://github.com/example-org/sample-project | story mode: hero_story | odak: filter collision lesson`
+
+Available hot-reloaded `story_modes` presets: `hero_story` (default), `builder_log`, `lessons_learned`, `contrarian_hook`, `deep_dive` (or pass any custom mode description).
+
+Rendered X code cards (`x_code_*.png`), architecture diagrams (`x_architecture.png`), ComfyUI JSON (`ig_comfy_payload.json`), and published `campaign_preview.md` + `campaign_manifest.json` are automatically saved to the ADK Web UI **Artifacts** tab so you can inspect visuals directly in the browser before clicking **Approve**.
 
 ### Option B: ADK CLI Runner
 ```bash

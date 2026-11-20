@@ -150,11 +150,19 @@ def scan_campaign_drafts(
             findings.append(
                 f"[linkedin_draft.full_text] Exceeds LinkedIn character limit ({li_len} > {cfg.char_limits.linkedin_post_max})."
             )
+        if li_len > 400 and "\n\n" not in li.full_text:
+            findings.append(
+                "[linkedin_draft.full_text] Missing blank-line paragraph breaks ('\\n\\n'); split into short scannable paragraphs for LinkedIn."
+            )
 
     x_model = _coerce_model(x_draft, XThreadSchema)
     if x_model is None:
         findings.append("[x_draft] Missing or invalid X thread draft.")
     else:
+        if len(x_model.tweets) > cfg.char_limits.x_thread_max_tweets:
+            findings.append(
+                f"[x_draft.tweets] Exceeds X thread max tweet count ({len(x_model.tweets)} > {cfg.char_limits.x_thread_max_tweets})."
+            )
         for idx, tweet in enumerate(x_model.tweets):
             text_fields.append((f"x_draft.tweets[{idx}]", tweet))
             if len(tweet) > cfg.char_limits.x_tweet_max:
@@ -184,6 +192,13 @@ def scan_campaign_drafts(
         if ig_len > cfg.char_limits.ig_caption_max:
             findings.append(
                 f"[ig_script.caption] Exceeds Instagram caption limit ({ig_len} > {cfg.char_limits.ig_caption_max})."
+            )
+        scene_total = sum(scene.duration_sec for scene in ig_model.scenes)
+        max_reel_sec = cfg.content_strategy.ig_reel_max_hard_sec
+        if ig_model.total_duration_sec > max_reel_sec or scene_total > max_reel_sec:
+            effective = max(ig_model.total_duration_sec, scene_total)
+            findings.append(
+                f"[ig_script.total_duration_sec] Exceeds IG Reel hard duration ceiling ({effective}s > {max_reel_sec}s)."
             )
 
     for field_name, value in text_fields:

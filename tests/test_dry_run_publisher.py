@@ -38,9 +38,21 @@ class _DummyToolContext:
         self.tool_confirmation = confirmation
         self.actions = SimpleNamespace(escalate=False)
         self.confirmation_calls: list[dict[str, Any]] = []
+        self.saved_artifacts: list[tuple[str, str | None]] = []
 
     def request_confirmation(self, *, hint: str | None = None, payload: Any | None = None) -> None:
         self.confirmation_calls.append({"hint": hint, "payload": payload})
+
+    async def save_artifact(
+        self,
+        filename: str,
+        artifact: Any,
+        custom_metadata: dict[str, Any] | None = None,
+    ) -> int:
+        del custom_metadata
+        mime = getattr(getattr(artifact, "inline_data", None), "mime_type", None)
+        self.saved_artifacts.append((filename, mime))
+        return len(self.saved_artifacts) - 1
 
 
 def _make_sample_campaign(asset_dir: Path) -> CampaignBundle:
@@ -139,7 +151,7 @@ def test_dry_run_publisher_writes_preview_and_manifest(tmp_path: Path) -> None:
     assert manifest_data["sequence"] == ["linkedin", "x", "instagram"]
 
 
-def test_publish_campaign_hitl_gate_and_auto_approval(
+async def test_publish_campaign_hitl_gate_and_auto_approval(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     campaign_dir = tmp_path / "assets"
@@ -164,21 +176,26 @@ def test_publish_campaign_hitl_gate_and_auto_approval(
 
     # 1. auto_approval=False and no confirmation yet -> requests confirmation
     ctx_pending = _DummyToolContext(dict(base_state), confirmation=None)
-    res_pending = publish_campaign(ctx_pending)  # type: ignore[arg-type]
+    res_pending = await publish_campaign(ctx_pending)  # type: ignore[arg-type]
     assert res_pending["status"] == "pending_confirmation"
     assert len(ctx_pending.confirmation_calls) == 1
 
     # 2. User declines confirmation -> cancelled
     ctx_declined = _DummyToolContext(dict(base_state), confirmation=_DummyConfirmation(confirmed=False))
-    res_declined = publish_campaign(ctx_declined)  # type: ignore[arg-type]
+    res_declined = await publish_campaign(ctx_declined)  # type: ignore[arg-type]
     assert res_declined["status"] == "cancelled"
     assert res_declined["published"] is False
 
-    # 3. User approves confirmation -> publishes sequentially
+    # 3. User approves confirmation -> publishes sequentially and saves ADK UI artifacts
     ctx_approved = _DummyToolContext(dict(base_state), confirmation=_DummyConfirmation(confirmed=True))
-    res_approved = publish_campaign(ctx_approved)  # type: ignore[arg-type]
+    res_approved = await publish_campaign(ctx_approved)  # type: ignore[arg-type]
     assert res_approved["status"] == "published"
     assert res_approved["sequence"] == ["linkedin", "x", "instagram"]
+    assert res_approved["artifacts"] == ["campaign_preview.md", "campaign_manifest.json"]
+    assert ctx_approved.saved_artifacts == [
+        ("campaign_preview.md", "text/markdown"),
+        ("campaign_manifest.json", "application/json"),
+    ]
 
     # 4. Hot-reload auto_approval=True -> publishes directly without confirmation
     cfg_path.write_text(
@@ -186,12 +203,12 @@ def test_publish_campaign_hitl_gate_and_auto_approval(
         encoding="utf-8",
     )
     ctx_auto = _DummyToolContext(dict(base_state), confirmation=None)
-    res_auto = publish_campaign(ctx_auto)  # type: ignore[arg-type]
+    res_auto = await publish_campaign(ctx_auto)  # type: ignore[arg-type]
     assert res_auto["status"] == "published"
     assert len(ctx_auto.confirmation_calls) == 0
 
 
-def test_publish_campaign_works_with_real_adk_state(
+async def test_publish_campaign_works_with_real_adk_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Regression test: real ADK State lacks `.keys()` and must be read via `.to_dict()`."""
@@ -218,7 +235,7 @@ def test_publish_campaign_works_with_real_adk_state(
 
     adk_state_pending = State(value=dict(base_state), delta={})
     ctx_pending = _DummyToolContext(adk_state_pending, confirmation=None)
-    res_pending = publish_campaign(ctx_pending)  # type: ignore[arg-type]
+    res_pending = await publish_campaign(ctx_pending)  # type: ignore[arg-type]
     assert res_pending["status"] == "pending_confirmation"
     assert len(ctx_pending.confirmation_calls) == 1
 
@@ -226,8 +243,12 @@ def test_publish_campaign_works_with_real_adk_state(
     ctx_approved = _DummyToolContext(
         adk_state_approved, confirmation=_DummyConfirmation(confirmed=True)
     )
-    res_approved = publish_campaign(ctx_approved)  # type: ignore[arg-type]
+    res_approved = await publish_campaign(ctx_approved)  # type: ignore[arg-type]
     assert res_approved["status"] == "published"
     assert Path(res_approved["preview_path"]).is_file()
     assert Path(res_approved["manifest_path"]).is_file()
     assert adk_state_approved["publish_result"]["status"] == "published"
+    assert adk_state_approved["publish_result"]["artifacts"] == [
+        "campaign_preview.md",
+        "campaign_manifest.json",
+    ]

@@ -115,7 +115,14 @@ async def test_deterministic_base_agents_run_via_adk_runner(
         async for ev in ingestor_runner.run_async(
             user_id="u1",
             session_id=session.id,
-            new_message=types.Content(role="user", parts=[types.Part(text=str(repo))]),
+            new_message=types.Content(
+                role="user",
+                parts=[
+                    types.Part(
+                        text=f"{repo} | story mode: hero story | focus: zero chromium overhead"
+                    )
+                ],
+            ),
         )
     ]
     assert events
@@ -124,6 +131,8 @@ async def test_deterministic_base_agents_run_via_adk_runner(
     )
     assert updated_session is not None
     assert updated_session.state["project_name"] == "mini-proj"
+    assert updated_session.state["story_mode"] == "hero_story"
+    assert "focus: zero chromium overhead" in updated_session.state["user_brief"]
     assert "def ping()" in updated_session.state["repo_context"]
 
     # 2. Seed drafts & run MediaProductionAgent + DeterministicSecurityAgent via Runner
@@ -137,6 +146,8 @@ async def test_deterministic_base_agents_run_via_adk_runner(
         user_id="u1",
         state={
             "project_name": "mini-proj",
+            "story_mode": "hero_story",
+            "user_brief": "focus: zero chromium overhead",
             "linkedin_draft": {
                 "hook": "Mini Proj mimarisi.",
                 "body": "Hafif container ile 150 MB altinda calisiyor.",
@@ -190,9 +201,18 @@ async def test_deterministic_base_agents_run_via_adk_runner(
     assert Path(bundle["x_code_images"][0]).is_file()
     assert bundle["x_diagram_image"].endswith("x_architecture.mmd")
     assert Path(bundle["ig_comfy_payload_path"]).is_file()
+    assert bundle["artifact_names"] == [
+        "x_code_1_tweet_0.png",
+        "x_architecture.mmd",
+        "ig_comfy_payload.json",
+    ]
+    saved_keys = await media_runner.artifact_service.list_artifact_keys(
+        app_name="test_media", user_id="u1", session_id=media_session.id
+    )
+    assert set(bundle["artifact_names"]).issubset(set(saved_keys))
     assert final_media_session.state["security_scan_report"]["passed"] is True
 
-    # 3. Verify InstructionProviders and before_model_callback inject hot-reloaded config
+    # 3. Verify InstructionProviders and before_model_callback inject hot-reloaded config & story context
     class _FakeCtx:
         state = final_media_session.state
 
@@ -207,6 +227,11 @@ async def test_deterministic_base_agents_run_via_adk_runner(
     ):
         text = builder()(_FakeCtx())  # type: ignore[arg-type]
         assert "`tr`" in text or "mini-proj" in text
+
+    linkedin_prompt = build_linkedin_instruction()(_FakeCtx())  # type: ignore[arg-type]
+    assert "hero_story" in linkedin_prompt
+    assert "focus: zero chromium overhead" in linkedin_prompt
+    assert "FIRST PERSON" in linkedin_prompt
 
     req = LlmRequest(model="old-model", config=types.GenerateContentConfig(temperature=0.2))
     cb = make_runtime_model_callback("tech_writer")

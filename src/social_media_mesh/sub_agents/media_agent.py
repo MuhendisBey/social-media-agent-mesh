@@ -27,6 +27,22 @@ def _sanitize_project_slug(name: str) -> str:
     return slug or "campaign"
 
 
+async def _save_file_artifact(
+    ctx: InvocationContext, path: Path, mime_type: str
+) -> tuple[str, int] | None:
+    """Persist a generated local asset as an ADK session artifact for browser preview."""
+    if ctx.artifact_service is None or not path.is_file():
+        return None
+    version = await ctx.artifact_service.save_artifact(
+        app_name=ctx.app_name,
+        user_id=ctx.user_id,
+        session_id=ctx.session.id,
+        filename=path.name,
+        artifact=types.Part.from_bytes(data=path.read_bytes(), mime_type=mime_type),
+    )
+    return path.name, version
+
+
 class MediaProductionAgent(BaseAgent):
     """Deterministic BaseAgent generating lightweight X PNGs and Phase 2 ComfyUI JSON."""
 
@@ -81,21 +97,47 @@ class MediaProductionAgent(BaseAgent):
             project_name=slug,
         )
 
+        artifact_delta: dict[str, int] = {}
+        for path in code_paths:
+            saved = await _save_file_artifact(ctx, path, "image/png")
+            if saved:
+                artifact_delta[saved[0]] = saved[1]
+
+        if diagram_asset:
+            diag_path = Path(diagram_asset)
+            diag_mime = "image/png" if diag_path.suffix.lower() == ".png" else "text/plain"
+            saved = await _save_file_artifact(ctx, diag_path, diag_mime)
+            if saved:
+                artifact_delta[saved[0]] = saved[1]
+
+        saved_comfy = await _save_file_artifact(ctx, comfy_payload_path, "application/json")
+        if saved_comfy:
+            artifact_delta[saved_comfy[0]] = saved_comfy[1]
+
         bundle = MediaBundleSchema(
             output_dir=str(campaign_dir),
             x_code_images=[str(p) for p in code_paths],
             x_diagram_image=diagram_asset,
             ig_comfy_payload_path=str(comfy_payload_path),
+            artifact_names=list(artifact_delta.keys()),
         )
 
+        artifacts_note = (
+            f" ADK UI Artifacts saved: {', '.join(bundle.artifact_names)}."
+            if bundle.artifact_names
+            else ""
+        )
         summary = (
             f"Rendered media assets in `{bundle.output_dir}`: "
             f"{len(bundle.x_code_images)} code card PNG(s), "
             f"diagram={bundle.x_diagram_image or 'none'}, "
-            f"ComfyUI payload={bundle.ig_comfy_payload_path}."
+            f"ComfyUI payload={bundle.ig_comfy_payload_path}.{artifacts_note}"
         )
         yield Event(
             author=self.name,
             content=types.Content(role="model", parts=[types.Part(text=summary)]),
-            actions=EventActions(state_delta={"media_bundle": bundle.model_dump()}),
+            actions=EventActions(
+                state_delta={"media_bundle": bundle.model_dump()},
+                artifact_delta=artifact_delta,
+            ),
         )

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from social_media_mesh.tools.repo_packer import extract_repo_source, pack_repository
+from social_media_mesh.tools.repo_packer import extract_repo_source, pack_repository, parse_user_request
 
 
 def test_repo_packer_excludes_secrets_lockfiles_and_binaries(tmp_path: Path) -> None:
@@ -84,3 +84,28 @@ def test_extract_repo_source_handles_urls_and_local_paths(tmp_path: Path) -> Non
         == "https://github.com/example-org/demo-repo"
     )
     assert extract_repo_source(f"Analyze {repo} and publish") == str(repo.resolve())
+
+
+def test_parse_user_request_extracts_story_mode_and_user_brief(tmp_path: Path) -> None:
+    repo = tmp_path / "gateway-poc"
+    repo.mkdir()
+
+    parsed_directive = parse_user_request(
+        "https://github.com/example-org/gateway-poc | story mode: hero story | odak: filtre cakismasi"
+    )
+    assert parsed_directive.repo_source == "https://github.com/example-org/gateway-poc"
+    assert parsed_directive.story_mode == "hero story"
+    assert parsed_directive.user_brief == "odak: filtre cakismasi"
+
+    parsed_inline = parse_user_request(
+        f"Write a builder log post for {repo} highlighting startup bugs"
+    )
+    assert parsed_inline.repo_source == str(repo.resolve())
+    assert parsed_inline.story_mode == "builder_log"
+    assert "builder log" in parsed_inline.user_brief
+    assert "startup bugs" in parsed_inline.user_brief
+
+    parsed_bare = parse_user_request("https://github.com/example-org/bare-repo")
+    assert parsed_bare.repo_source == "https://github.com/example-org/bare-repo"
+    assert parsed_bare.story_mode is None
+    assert parsed_bare.user_brief == ""

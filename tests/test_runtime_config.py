@@ -53,3 +53,42 @@ def test_runtime_config_hot_reloads_without_restart(tmp_path: Path) -> None:
     assert second.publisher_mode == "postiz"
     assert second.content_language == "tr"
     assert second.char_limits.x_tweet_max == 240
+
+
+def test_content_strategy_hot_reload_and_story_mode_resolution(tmp_path: Path) -> None:
+    cfg_file = tmp_path / "runtime_config.yaml"
+    cfg_file.write_text(
+        "\n".join(
+            [
+                "content_strategy:",
+                "  default_story_mode: builder_log",
+                "  perspective: third_person_analyst",
+                "  ig_reel_max_sec: 22",
+                "  story_modes:",
+                "    hero_story: Custom hero arc",
+                "    builder_log: Weekend build diary",
+                "    weekend_hack: 48-hour prototype sprint",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    cfg = load_runtime_config(cfg_file)
+    assert cfg.content_strategy.default_story_mode == "builder_log"
+    assert cfg.content_strategy.perspective == "third_person_analyst"
+    assert cfg.content_strategy.ig_reel_max_sec == 22
+
+    # Default resolves to builder_log
+    assert cfg.resolve_story_mode(None) == ("builder_log", "Weekend build diary")
+    # Alias matching ('hero story' -> 'hero_story')
+    assert cfg.resolve_story_mode("hero story") == ("hero_story", "Custom hero arc")
+    # Exact custom key in YAML
+    assert cfg.resolve_story_mode("weekend-hack") == (
+        "weekend_hack",
+        "48-hour prototype sprint",
+    )
+    # Arbitrary prompt-time custom mode falls back gracefully
+    custom_key, custom_guidance = cfg.resolve_story_mode("war story debugging")
+    assert custom_key == "war_story_debugging"
+    assert "war story debugging" in custom_guidance
