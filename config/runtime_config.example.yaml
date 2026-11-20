@@ -1,0 +1,101 @@
+# ==============================================================================
+# socialMedia-agent-mesh v1.0 Runtime Configuration (Example)
+# Copy to `config/runtime_config.yaml`.
+# This file is reloaded dynamically on EVERY pipeline run and agent turn —
+# changes take effect immediately without restarting `adk web` or the container.
+# ==============================================================================
+
+# Human-in-the-Loop approval gate before publishing:
+#   false -> PublishingHouse pauses via ADK request_confirmation and awaits approval
+#   true  -> PublishingHouse publishes automatically after QA passes
+auto_approval: false
+
+# Publisher strategy:
+#   dry_run -> Writes campaign_preview.md, PNGs, and ComfyUI JSON to outputs/
+#   postiz  -> Publishes sequentially (LinkedIn -> X -> Instagram) via Postiz API
+publisher_mode: "dry_run"
+
+# Media engine strategy for Instagram Reels:
+#   comfy_stub   -> v1.0 deterministic Phase 2 ComfyUI workflow JSON payload
+#   comfy_remote -> Reserved for Phase 2 serverless ComfyUI execution
+media_engine_mode: "comfy_stub"
+
+# Output content language (e.g., "en", "tr")
+content_language: "en"
+
+# Engineering brand voice injected into all content agents
+brand_voice: >-
+  Write as a hands-on principal systems engineer speaking in first person.
+  Lead with concrete architecture, real failure modes, trade-offs, benchmarks,
+  and actual code mechanics observed in the repository. Keep prose sharp,
+  direct, and authentic. Avoid marketing fluff or generic AI hype words.
+
+# Hype words strictly prohibited across generated articles and social posts
+banned_hype_words:
+  - "game-changer"
+  - "delve"
+  - "unlock"
+  - "revolutionize"
+  - "tapestry"
+  - "synergy"
+  - "supercharge"
+  - "seamless"
+  - "leverage"
+
+# Default Gemini model and per-role overrides
+default_model: "gemini-4-hydrogen"
+
+models:
+  tech_writer: "gemini-4-hydrogen"
+  linkedin_editor: "gemini-4-hydrogen"
+  x_thread_editor: "gemini-4-hydrogen"
+  ig_director: "gemini-4-hydrogen"
+  final_ironer_auditor: "gemini-4-hydrogen"
+  revision_agent: "gemini-4-hydrogen"
+  publishing_house: "gemini-4-hydrogen"
+
+# Thinking level allocation per role ("minimal", "low", "medium", "high")
+thinking_levels:
+  tech_writer: "high"
+  linkedin_editor: "low"
+  x_thread_editor: "low"
+  ig_director: "low"
+  final_ironer_auditor: "low"
+  revision_agent: "low"
+  publishing_house: "low"
+
+# Platform character constraints enforced by DeterministicSecurityAgent & editors
+char_limits:
+  x_tweet_max: 280
+  linkedin_post_max: 3000
+  ig_caption_max: 2200
+
+# Repository ingestion budget & safety bounds
+repo_ingestion:
+  max_repo_chars: 60000
+  max_file_bytes: 262144
+  clone_timeout_sec: 60
+
+# Lightweight remote Mermaid diagram renderer (with automatic .mmd fallback)
+mermaid_renderer:
+  url: "https://mermaid.ink/img"
+  provider: "auto"  # "auto" | "mermaid_ink" | "kroki"
+  timeout_sec: 15
+  theme: "dark"
+  bg_color: "0f172a"
+
+# Custom sensitive strings (internal codenames, hostnames, domains) to block in QA
+custom_sensitive_terms: []
+  # - "internal-codename.example.invalid"
+
+# Postiz API settings (used when publisher_mode: "postiz")
+postiz:
+  post_type: "draft"  # "draft" | "now" | "schedule"
+  timeout_sec: 30
+  integration_ids:
+    linkedin: ""
+    x: ""
+    instagram: ""
+
+# Base output directory for generated assets & dry-run previews
+output_base_dir: "outputs"

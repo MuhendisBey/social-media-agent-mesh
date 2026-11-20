@@ -1,0 +1,42 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Local Runtime Config & Databases
+config/runtime_config.yaml
+*.local.yaml
+*.local.yml
+settings.yaml
+*.db
+*.sqlite*
+
+# Generated Outputs & Temp Clones
+outputs/
+tmp_repos/
+smm_repo_*/
+
+# Agent Planning Workspace
+.agent_workspace/
+
+# Python Environments & Caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+coverage/
+htmlcov/
+.coverage
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/
