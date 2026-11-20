@@ -444,7 +444,9 @@ def publish_campaign(tool_context: ToolContext) -> dict[str, Any]:
     """ADK tool executing the runtime-toggleable HITL gate and sequential publisher."""
     config = load_runtime_config()
     env = get_env_settings()
-    campaign = _build_campaign_from_state(dict(tool_context.state))
+    raw_state = tool_context.state
+    state_dict = raw_state.to_dict() if hasattr(raw_state, "to_dict") else dict(raw_state)
+    campaign = _build_campaign_from_state(state_dict)
 
     if not config.auto_approval:
         confirmation = tool_context.tool_confirmation

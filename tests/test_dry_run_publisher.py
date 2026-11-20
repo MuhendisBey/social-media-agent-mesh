@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from google.adk.sessions.state import State
 
 from social_media_mesh.schemas import (
     CampaignBundle,
@@ -32,7 +33,7 @@ class _DummyConfirmation:
 
 
 class _DummyToolContext:
-    def __init__(self, state: dict[str, Any], confirmation: _DummyConfirmation | None = None) -> None:
+    def __init__(self, state: Any, confirmation: _DummyConfirmation | None = None) -> None:
         self.state = state
         self.tool_confirmation = confirmation
         self.actions = SimpleNamespace(escalate=False)
@@ -188,3 +189,45 @@ def test_publish_campaign_hitl_gate_and_auto_approval(
     res_auto = publish_campaign(ctx_auto)  # type: ignore[arg-type]
     assert res_auto["status"] == "published"
     assert len(ctx_auto.confirmation_calls) == 0
+
+
+def test_publish_campaign_works_with_real_adk_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression test: real ADK State lacks `.keys()` and must be read via `.to_dict()`."""
+    campaign_dir = tmp_path / "assets"
+    campaign = _make_sample_campaign(campaign_dir)
+
+    cfg_path = tmp_path / "runtime_config.yaml"
+    cfg_path.write_text(
+        f"auto_approval: false\npublisher_mode: dry_run\noutput_base_dir: {tmp_path}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RUNTIME_CONFIG_PATH", str(cfg_path))
+    monkeypatch.setenv("OUTPUT_BASE_DIR", str(tmp_path))
+
+    base_state = {
+        "security_scan_report": {"passed": True, "findings": []},
+        "project_name": campaign.project_name,
+        "master_article": campaign.master_article.model_dump() if campaign.master_article else None,
+        "linkedin_draft": campaign.linkedin_draft.model_dump(),
+        "x_draft": campaign.x_draft.model_dump(),
+        "ig_script": campaign.ig_script.model_dump(),
+        "media_bundle": campaign.media_bundle.model_dump(),
+    }
+
+    adk_state_pending = State(value=dict(base_state), delta={})
+    ctx_pending = _DummyToolContext(adk_state_pending, confirmation=None)
+    res_pending = publish_campaign(ctx_pending)  # type: ignore[arg-type]
+    assert res_pending["status"] == "pending_confirmation"
+    assert len(ctx_pending.confirmation_calls) == 1
+
+    adk_state_approved = State(value=dict(base_state), delta={})
+    ctx_approved = _DummyToolContext(
+        adk_state_approved, confirmation=_DummyConfirmation(confirmed=True)
+    )
+    res_approved = publish_campaign(ctx_approved)  # type: ignore[arg-type]
+    assert res_approved["status"] == "published"
+    assert Path(res_approved["preview_path"]).is_file()
+    assert Path(res_approved["manifest_path"]).is_file()
+    assert adk_state_approved["publish_result"]["status"] == "published"
