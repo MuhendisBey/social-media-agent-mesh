@@ -85,6 +85,7 @@ content_strategy:
   ig_reel_max_hard_sec: 30
   ig_reel_target_scenes: 4
   ig_caption_target_max_chars: 450
+  include_repo_link: true
   story_modes:
     hero_story: >-
       Hero's journey narrative arc: expectation/goal -> hitting a real code wall ->

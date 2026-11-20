@@ -74,6 +74,19 @@ def make_runtime_model_callback(
     return _apply_runtime_settings
 
 
+def _extract_public_repo_url(cfg: RuntimeConfig, ctx: ReadonlyContext) -> str | None:
+    """Return normalized public HTTP(S) repo URL when enabled, never local paths."""
+    if not cfg.content_strategy.include_repo_link:
+        return None
+    raw = str(ctx.state.get("repo_source", "") or "").strip()
+    if not raw.startswith(("https://", "http://")):
+        return None
+    normalized = raw.rstrip("/")
+    if normalized.endswith(".git"):
+        normalized = normalized[:-4]
+    return normalized or None
+
+
 def build_tech_writer_instruction() -> Callable[[ReadonlyContext], str]:
     """InstructionProvider for TechWriterAgent."""
 
@@ -81,6 +94,12 @@ def build_tech_writer_instruction() -> Callable[[ReadonlyContext], str]:
         cfg = load_runtime_config()
         repo_context = ctx.state.get("repo_context", "")
         project_name = ctx.state.get("project_name", "project")
+        repo_url = _extract_public_repo_url(cfg, ctx)
+        repo_link_line = (
+            f"- **Repository Reference URL:** {repo_url} (include as a clickable Markdown reference link in `full_markdown`).\n"
+            if repo_url
+            else ""
+        )
         return (
             "You are the Principal Technical Author (`TechWriterAgent`).\n"
             "Synthesize a deep, accurate, hands-on technical master article strictly grounded in the repository context below.\n"
@@ -89,6 +108,7 @@ def build_tech_writer_instruction() -> Callable[[ReadonlyContext], str]:
             f"{_voice_and_guardrails_block(cfg, ctx)}\n"
             "## Deliverables (MasterArticleSchema)\n"
             f"- `project_name`: `{project_name}`\n"
+            f"{repo_link_line}"
             "- `problem_statement` & `architecture_overview`: clear engineering trade-offs, turning points, and control flow.\n"
             "- `tech_stack` & `key_code_highlights`: concrete libraries, patterns, and invariants.\n"
             "- `mermaid_architecture_diagram`: clean Mermaid `flowchart` or `sequenceDiagram` reflecting the real architecture (or null if trivial).\n"
@@ -106,6 +126,12 @@ def build_linkedin_instruction() -> Callable[[ReadonlyContext], str]:
     def _instruction(ctx: ReadonlyContext) -> str:
         cfg = load_runtime_config()
         cs = cfg.content_strategy
+        repo_url = _extract_public_repo_url(cfg, ctx)
+        repo_rule = (
+            f"- **Repository Reference Link:** append `Repo: {repo_url}` on its own line near the end of `full_text` (right before hashtags).\n"
+            if repo_url
+            else ""
+        )
         article = _format_state_json(ctx.state.get("master_article"))
         return (
             "You are `LinkedInEditor`, a senior technical storyteller writing an engaging LinkedIn post for the LinkedIn feed (NOT an academic journal summary).\n\n"
@@ -113,9 +139,11 @@ def build_linkedin_instruction() -> Callable[[ReadonlyContext], str]:
             "## Platform Constraints & Agency Pacing (LinkedInPostSchema)\n"
             f"- **Target Length:** aim for **{cs.linkedin_target_min_chars}–{cs.linkedin_target_max_chars} characters**; `full_text` MUST stay strictly <= {cfg.char_limits.linkedin_post_max} characters.\n"
             "- **One-Story Rule:** pick ONE strongest engineering story/turning point (or the Author's Specific Brief if given). Do NOT cram 4 unrelated technical topics into one post.\n"
+            "- **No Duplicate Summary Block:** populate `key_takeaways` (2–3 crisp items) for structured metadata, but do **NOT** append a redundant `'Key takeaways:'` bullet block inside `full_text` that repeats paragraphs you already told.\n"
             "- **Mandatory Paragraph Spacing:** use blank-line breaks (`\\n\\n`) every 1–2 short sentences so mobile readers can scan effortlessly. NEVER output a single unbroken wall of text.\n"
             "- **Scroll-Stopping Hook:** open with 1–2 crisp lines that create tension or curiosity before LinkedIn's '...see more' fold (do NOT clutter line 1 with minor library version numbers).\n"
-            "- **Takeaways & Closer:** include at most 3 punchy `key_takeaways`, 3–5 hashtags, and end with a LinkedIn-native conversation opener unique to LinkedIn (never copy-paste the X/IG question).\n\n"
+            "- **LinkedIn Closer Role:** end with ONE specific architectural trade-off discussion question tailored for senior engineers (avoid generic `'Have you ever been burned...'` clichés), plus 3–5 hashtags.\n"
+            f"{repo_rule}\n"
             "## Master Article\n"
             f"{article}"
         )
@@ -129,6 +157,12 @@ def build_x_thread_instruction() -> Callable[[ReadonlyContext], str]:
     def _instruction(ctx: ReadonlyContext) -> str:
         cfg = load_runtime_config()
         cs = cfg.content_strategy
+        repo_url = _extract_public_repo_url(cfg, ctx)
+        repo_rule = (
+            f"- **Repository Link & X Closer Rule:** end the final tweet with a crisp one-line engineering rule/mantra (do NOT end with a question!) followed by `Repo: {repo_url}`. The ENTIRE final tweet INCLUDING the full URL MUST stay strictly <= {cfg.char_limits.x_tweet_max} characters.\n"
+            if repo_url
+            else "- **X Closer Rule:** end the final tweet with a crisp one-line engineering rule/mantra (do NOT end with a question — keep X punchy and distinct from LinkedIn!).\n"
+        )
         article = _format_state_json(ctx.state.get("master_article"))
         return (
             "You are `XThreadEditor`, distilling the engineering story into a crisp, high-signal X (Twitter) thread and visual specs.\n\n"
@@ -136,10 +170,10 @@ def build_x_thread_instruction() -> Callable[[ReadonlyContext], str]:
             "## Platform Constraints & Agency Pacing (XThreadSchema)\n"
             f"- **Thread Length:** aim for **{cs.x_thread_min_tweets}–{cs.x_thread_max_tweets} tweets** (hard limit <= {cfg.char_limits.x_thread_max_tweets} tweets).\n"
             f"- **Per-Tweet Budget:** aim for <= {cs.x_tweet_target_max_chars} chars per tweet with breathable line breaks; EVERY tweet MUST be <= {cfg.char_limits.x_tweet_max} characters (hard limit).\n"
-            "- Structure as a tight numbered story thread (`1/`, `2/`, ...): Hook -> Breaking Point -> Code/Architecture Insight -> Fix/Lesson.\n"
+            "- Structure as a tight numbered story thread (`1/`, `2/`, ...): Hook -> Breaking Point -> Code/Architecture Insight -> Fix/Rule.\n"
             "- Include 1–2 self-contained `code_snippets` referencing valid 0-based `tweet_index` values so Pygments PNG cards render cleanly.\n"
             "- Optionally include a clean `mermaid_diagram` if it clarifies system flow.\n"
-            "- End the final tweet with an X-native punchline or crisp question distinct from LinkedIn and Instagram.\n\n"
+            f"{repo_rule}\n"
             "## Master Article\n"
             f"{article}"
         )
@@ -153,6 +187,12 @@ def build_ig_director_instruction() -> Callable[[ReadonlyContext], str]:
     def _instruction(ctx: ReadonlyContext) -> str:
         cfg = load_runtime_config()
         cs = cfg.content_strategy
+        repo_url = _extract_public_repo_url(cfg, ctx)
+        repo_rule = (
+            f"- **Repository Reference & IG Closer Rule:** end `caption` with a short save/comment CTA (e.g., save this Reel for your next migration) and append `Repo: {repo_url}` right before the hashtags (keep total `caption` <= {cfg.char_limits.ig_caption_max} chars).\n"
+            if repo_url
+            else "- **IG Closer Rule:** end `caption` with a short Instagram-native save/comment CTA (do NOT copy LinkedIn's question).\n"
+        )
         article = _format_state_json(ctx.state.get("master_article"))
         return (
             "You are `IGDirector`, creating a fast, punchy vertical Instagram Reel technical script and Phase 2 ComfyUI background prompt.\n\n"
@@ -161,7 +201,8 @@ def build_ig_director_instruction() -> Callable[[ReadonlyContext], str]:
             f"- **Optimal Reel Runtime:** keep `total_duration_sec` strictly within **{cs.ig_reel_min_sec}–{cs.ig_reel_max_sec} seconds** (HARD CEILING <= {cs.ig_reel_max_hard_sec}s; high completion & replay wins on Reels).\n"
             f"- **Snappy Scenes:** structure into ~**{cs.ig_reel_target_scenes} scenes** (`3–6s` each; Scene 1 MUST be a `2–4s` thumb-stopping hook). `total_duration_sec` MUST equal the exact sum of scene durations.\n"
             "- **Spoken vs. On-Screen Rule:** write `voiceover_line` strictly for the EAR in natural spoken language. NEVER put mouthful class names, file extensions, package paths, or Docker tags inside `voiceover_line` — put exact class/code identifiers in short `on_screen_subtitle` and `visual_directive` instead!\n"
-            f"- **Caption:** aim for **250–{cs.ig_caption_target_max_chars} chars** (hard limit <= {cfg.char_limits.ig_caption_max}), 4–6 targeted hashtags, and an Instagram-native CTA distinct from LinkedIn/X.\n"
+            f"- **Caption:** aim for **250–{cs.ig_caption_target_max_chars} chars** (hard limit <= {cfg.char_limits.ig_caption_max}) with 4–6 targeted hashtags.\n"
+            f"{repo_rule}"
             "- `comfy_background_prompt`: detailed, text-free 9:16 visual scene description for Phase 2 ComfyUI rendering.\n\n"
             "## Master Article\n"
             f"{article}"
@@ -176,6 +217,12 @@ def build_auditor_instruction() -> Callable[[ReadonlyContext], str]:
     def _instruction(ctx: ReadonlyContext) -> str:
         cfg = load_runtime_config()
         cs = cfg.content_strategy
+        repo_url = _extract_public_repo_url(cfg, ctx)
+        repo_audit_rule = (
+            f"   - Required Repository Link: verify `{repo_url}` appears near the end of `linkedin_draft.full_text`, in the final tweet of `x_draft.tweets`, and in `ig_script.caption`.\n"
+            if repo_url
+            else ""
+        )
         report = _format_state_json(ctx.state.get("security_scan_report"))
         linkedin = _format_state_json(ctx.state.get("linkedin_draft"))
         x_draft = _format_state_json(ctx.state.get("x_draft"))
@@ -189,12 +236,14 @@ def build_auditor_instruction() -> Callable[[ReadonlyContext], str]:
             "1. If `security_scan_report.passed` is `false`, you MUST NOT call `approve_and_exit_loop`. Call `record_qa_feedback` listing every finding clearly and specifically.\n"
             "2. Verify narrative alignment: drafts MUST follow the active `story_mode`, `user_brief` (if set), and configured `perspective` (no outsider 'I reviewed a PoC' voice when `first_person_builder` is active).\n"
             f"3. Enforce agency pacing & readability:\n"
-            f"   - LinkedIn (`linkedin_draft`): single focused story, blank-line paragraph breaks (`\\n\\n`), engaging hook, ~{cs.linkedin_target_min_chars}–{cs.linkedin_target_max_chars} chars (hard max {cfg.char_limits.linkedin_post_max}).\n"
+            f"   - LinkedIn (`linkedin_draft`): single focused story, blank-line paragraph breaks (`\\n\\n`), engaging hook, NO redundant `'Key takeaways:'` bullet list repeating the story inside `full_text`, ~{cs.linkedin_target_min_chars}–{cs.linkedin_target_max_chars} chars (hard max {cfg.char_limits.linkedin_post_max}).\n"
             f"   - X (`x_draft`): {cs.x_thread_min_tweets}–{cs.x_thread_max_tweets} tight tweets (hard max {cfg.char_limits.x_thread_max_tweets}), each <= {cfg.char_limits.x_tweet_max} chars.\n"
             f"   - Instagram (`ig_script`): {cs.ig_reel_min_sec}–{cs.ig_reel_max_sec}s total (hard max {cs.ig_reel_max_hard_sec}s), natural spoken `voiceover_line` (no mouthful class names/Docker tags read aloud), caption <= {cfg.char_limits.ig_caption_max}.\n"
-            "4. Check that LinkedIn, X, and Instagram each have distinct platform-tailored closers (flag copy-pasted identical ending questions!), zero banned hype words, correct `content_language`, and full technical truthfulness against `master_article`.\n"
-            "5. If everything passes security and agency quality checks, call `approve_and_exit_loop` immediately.\n"
-            "6. Otherwise call `record_qa_feedback` with surgical, actionable fix instructions naming the exact draft key(s) (`linkedin_draft`, `x_draft`, `ig_script`).\n\n"
+            f"{repo_audit_rule}"
+            "4. Enforce distinct closing roles across platforms: LinkedIn ends with a specific architectural trade-off question; X ends with a crisp one-line engineering rule (NOT a question); Instagram ends with a short save/comment CTA. Reject copy-pasted closing questions!\n"
+            "5. Verify zero banned hype words, correct `content_language`, and full technical truthfulness against `master_article`.\n"
+            "6. If everything passes security and agency quality checks, call `approve_and_exit_loop` immediately.\n"
+            "7. Otherwise call `record_qa_feedback` with surgical, actionable fix instructions naming the exact draft key(s) (`linkedin_draft`, `x_draft`, `ig_script`).\n\n"
             "## Deterministic Security Scan Report\n"
             f"{report}\n\n"
             "## Drafts Under Review\n"
@@ -212,6 +261,12 @@ def build_revision_instruction() -> Callable[[ReadonlyContext], str]:
 
     def _instruction(ctx: ReadonlyContext) -> str:
         cfg = load_runtime_config()
+        repo_url = _extract_public_repo_url(cfg, ctx)
+        repo_note = (
+            f"Include `Repo: {repo_url}` when adding missing repository references.\n\n"
+            if repo_url
+            else "\n"
+        )
         qa_feedback = ctx.state.get("qa_feedback", "")
         linkedin = _format_state_json(ctx.state.get("linkedin_draft"))
         x_draft = _format_state_json(ctx.state.get("x_draft"))
@@ -223,7 +278,7 @@ def build_revision_instruction() -> Callable[[ReadonlyContext], str]:
             "- `update_x_draft(draft_json)`\n"
             "- `update_ig_script(script_json)`\n\n"
             "Each tool requires valid JSON matching the exact Pydantic schema of that draft (preserve required fields!).\n"
-            "If `qa_feedback` is empty, make no changes and respond briefly.\n\n"
+            f"If `qa_feedback` is empty, make no changes and respond briefly. {repo_note}"
             f"{_voice_and_guardrails_block(cfg, ctx)}\n"
             "## QA Feedback to Resolve\n"
             f"{qa_feedback or '(none)'}\n\n"

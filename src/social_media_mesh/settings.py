@@ -90,6 +90,7 @@ class ContentStrategyConfig(BaseModel):
     ig_reel_max_hard_sec: int = Field(default=30, ge=10)
     ig_reel_target_scenes: int = Field(default=4, ge=1)
     ig_caption_target_max_chars: int = Field(default=450, ge=80)
+    include_repo_link: bool = Field(default=True)
     story_modes: dict[str, str] = Field(default_factory=lambda: dict(DEFAULT_STORY_MODES))
 
 

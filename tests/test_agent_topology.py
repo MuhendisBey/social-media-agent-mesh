@@ -242,3 +242,70 @@ async def test_deterministic_base_agents_run_via_adk_runner(
     assert req.config.thinking_config.thinking_level == types.ThinkingLevel.HIGH
     assert req.config.temperature == 0.2
 
+
+def test_repo_link_injection_and_local_path_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_path = tmp_path / "runtime_config.yaml"
+    cfg_path.write_text("content_strategy:\n  include_repo_link: true\n", encoding="utf-8")
+    monkeypatch.setenv("RUNTIME_CONFIG_PATH", str(cfg_path))
+
+    class _Ctx:
+        def __init__(self, state: dict[str, object]) -> None:
+            self.state = state
+
+    public_ctx = _Ctx(
+        {
+            "project_name": "sample-project",
+            "repo_source": "https://github.com/example-org/sample-project.git",
+            "repo_context": "readme",
+        }
+    )
+    expected_url = "https://github.com/example-org/sample-project"
+
+    for builder in (
+        build_tech_writer_instruction,
+        build_linkedin_instruction,
+        build_x_thread_instruction,
+        build_ig_director_instruction,
+        build_auditor_instruction,
+    ):
+        prompt = builder()(public_ctx)  # type: ignore[arg-type]
+        assert expected_url in prompt
+
+    li_prompt = build_linkedin_instruction()(public_ctx)  # type: ignore[arg-type]
+    assert "No Duplicate Summary Block" in li_prompt
+    assert "Key takeaways:" in li_prompt
+    x_prompt = build_x_thread_instruction()(public_ctx)  # type: ignore[arg-type]
+    assert "do NOT end with a question" in x_prompt
+    ig_prompt = build_ig_director_instruction()(public_ctx)  # type: ignore[arg-type]
+    assert "save/comment CTA" in ig_prompt
+
+    # Local filesystem paths must NEVER be injected into public posts
+    local_ctx = _Ctx(
+        {
+            "project_name": "local-private-dir",
+            "repo_source": "/tmp/local-private-dir",
+            "repo_context": "readme",
+        }
+    )
+    for builder in (
+        build_tech_writer_instruction,
+        build_linkedin_instruction,
+        build_x_thread_instruction,
+        build_ig_director_instruction,
+        build_auditor_instruction,
+    ):
+        assert "/tmp/local-private-dir" not in builder()(local_ctx)  # type: ignore[arg-type]
+
+    # Disabling include_repo_link omits even public URLs
+    cfg_path.write_text("content_strategy:\n  include_repo_link: false\n", encoding="utf-8")
+    for builder in (
+        build_tech_writer_instruction,
+        build_linkedin_instruction,
+        build_x_thread_instruction,
+        build_ig_director_instruction,
+        build_auditor_instruction,
+    ):
+        assert expected_url not in builder()(public_ctx)  # type: ignore[arg-type]
+
