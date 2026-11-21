@@ -48,14 +48,36 @@ class PublisherInterface(ABC):
     def publish_instagram(self, campaign: CampaignBundle) -> dict[str, Any]:
         """Publish or stage the Instagram Reel campaign."""
 
-    def publish_all(self, campaign: CampaignBundle) -> dict[str, Any]:
-        """Publish sequentially in strict order: LinkedIn -> X -> Instagram."""
-        sequence = ["linkedin", "x", "instagram"]
-        results = {
-            "linkedin": self.publish_linkedin(campaign),
-            "x": self.publish_x(campaign),
-            "instagram": self.publish_instagram(campaign),
-        }
+    def publish_all(
+        self,
+        campaign: CampaignBundle,
+        enabled_channels: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Publish sequentially in strict order for selected channels."""
+        all_channels = ["linkedin", "x", "instagram"]
+        targets = set(
+            c.lower().strip() for c in (enabled_channels or all_channels) if c
+        )
+        sequence = [c for c in all_channels if c in targets]
+        if not sequence:
+            sequence = list(all_channels)
+
+        results: dict[str, Any] = {}
+        if "linkedin" in sequence:
+            results["linkedin"] = self.publish_linkedin(campaign)
+        else:
+            results["linkedin"] = {"channel": "linkedin", "status": "skipped"}
+
+        if "x" in sequence:
+            results["x"] = self.publish_x(campaign)
+        else:
+            results["x"] = {"channel": "x", "status": "skipped"}
+
+        if "instagram" in sequence:
+            results["instagram"] = self.publish_instagram(campaign)
+        else:
+            results["instagram"] = {"channel": "instagram", "status": "skipped"}
+
         return {
             "status": "published",
             "mode": self.mode_name,
@@ -224,9 +246,13 @@ class DryRunPublisher(PublisherInterface):
             "output_dir": str(target_dir),
         }
 
-    def publish_all(self, campaign: CampaignBundle) -> dict[str, Any]:
+    def publish_all(
+        self,
+        campaign: CampaignBundle,
+        enabled_channels: list[str] | None = None,
+    ) -> dict[str, Any]:
         self._resolved_campaign_dir = None
-        output = super().publish_all(campaign)
+        output = super().publish_all(campaign, enabled_channels=enabled_channels)
         target_dir = self._resolve_campaign_dir(campaign)
         preview_path = self._write_campaign_preview(campaign, target_dir)
 
@@ -345,9 +371,29 @@ class PostizPublisher(PublisherInterface):
 
     def publish_linkedin(self, campaign: CampaignBundle) -> dict[str, Any]:
         integration_id = self._resolve_integration_id("linkedin")
-        values: list[dict[str, Any]] = [{"content": campaign.linkedin_draft.full_text, "image": []}]
+        images: list[dict[str, str]] = []
+
+        # Optional visual asset: prefer architecture diagram, then first code card
+        candidate_img = campaign.media_bundle.x_diagram_image or (
+            campaign.media_bundle.x_code_images[0]
+            if campaign.media_bundle.x_code_images
+            else None
+        )
+        if candidate_img:
+            uploaded = self._upload_media(candidate_img)
+            if uploaded:
+                images.append(uploaded)
+
+        values: list[dict[str, Any]] = [
+            {"content": campaign.linkedin_draft.full_text, "image": images}
+        ]
         response = self._create_post(integration_id, values, provider_type="linkedin")
-        return {"channel": "linkedin", "status": "submitted", "response": response}
+        return {
+            "channel": "linkedin",
+            "status": "submitted",
+            "attached_image": candidate_img,
+            "response": response,
+        }
 
     def publish_x(self, campaign: CampaignBundle) -> dict[str, Any]:
         integration_id = self._resolve_integration_id("x")
@@ -421,11 +467,28 @@ def _build_campaign_from_state(state: dict[str, Any]) -> CampaignBundle:
     )
 
 
-def _format_confirmation_preview(campaign: CampaignBundle, config: RuntimeConfig) -> tuple[str, dict[str, Any]]:
+def _resolve_target_channels(
+    state_channels: Any,
+    config: RuntimeConfig,
+) -> list[str]:
+    """Determine effective channels from session state or runtime configuration."""
+    if isinstance(state_channels, list) and state_channels:
+        return [str(c).lower().strip() for c in state_channels if c]
+    if config.enabled_channels:
+        return [str(c).lower().strip() for c in config.enabled_channels if c]
+    return ["linkedin", "x", "instagram"]
+
+
+def _format_confirmation_preview(
+    campaign: CampaignBundle,
+    config: RuntimeConfig,
+    target_channels: list[str] | None = None,
+) -> tuple[str, dict[str, Any]]:
+    effective_channels = target_channels or ["linkedin", "x", "instagram"]
     payload = {
         "project_name": campaign.project_name,
         "publisher_mode": config.publisher_mode,
-        "publish_sequence": ["linkedin", "x", "instagram"],
+        "publish_sequence": effective_channels,
         "linkedin_preview": campaign.linkedin_draft.full_text,
         "x_tweets": campaign.x_draft.tweets,
         "instagram_caption": campaign.ig_script.caption,
@@ -436,9 +499,13 @@ def _format_confirmation_preview(campaign: CampaignBundle, config: RuntimeConfig
         if campaign.media_bundle.artifact_names
         else "none"
     )
+    channels_display = " -> ".join(
+        [c.capitalize() for c in effective_channels]
+    )
     hint = (
         f"Approve publishing '{campaign.project_name}' in mode '{config.publisher_mode}' "
-        f"(LinkedIn -> X -> Instagram)?\n\n"
+        f"({channels_display})?\n\n"
+        f"- Target channels: {', '.join(effective_channels)}\n"
         f"- LinkedIn chars: {len(campaign.linkedin_draft.full_text)}\n"
         f"- X tweets: {len(campaign.x_draft.tweets)} | code cards: {len(campaign.media_bundle.x_code_images)}\n"
         f"- Diagram asset: {campaign.media_bundle.x_diagram_image or 'none'}\n"
@@ -485,11 +552,14 @@ async def publish_campaign(tool_context: ToolContext) -> dict[str, Any]:
     raw_state = tool_context.state
     state_dict = raw_state.to_dict() if hasattr(raw_state, "to_dict") else dict(raw_state)
     campaign = _build_campaign_from_state(state_dict)
+    target_channels = _resolve_target_channels(state_dict.get("target_channels"), config)
 
     if not config.auto_approval:
         confirmation = tool_context.tool_confirmation
         if confirmation is None:
-            hint, preview_payload = _format_confirmation_preview(campaign, config)
+            hint, preview_payload = _format_confirmation_preview(
+                campaign, config, target_channels=target_channels
+            )
             tool_context.request_confirmation(hint=hint, payload=preview_payload)
             return {
                 "status": "pending_confirmation",
@@ -511,7 +581,7 @@ async def publish_campaign(tool_context: ToolContext) -> dict[str, Any]:
             }
 
     publisher = create_publisher(config, env)
-    result = publisher.publish_all(campaign)
+    result = publisher.publish_all(campaign, enabled_channels=target_channels)
     saved_artifacts = await _save_output_artifacts(tool_context, result)
     if saved_artifacts:
         result["artifacts"] = saved_artifacts

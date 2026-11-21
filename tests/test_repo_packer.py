@@ -108,4 +108,17 @@ def test_parse_user_request_extracts_story_mode_and_user_brief(tmp_path: Path) -
     parsed_bare = parse_user_request("https://github.com/example-org/bare-repo")
     assert parsed_bare.repo_source == "https://github.com/example-org/bare-repo"
     assert parsed_bare.story_mode is None
+    assert parsed_bare.target_channels is None
     assert parsed_bare.user_brief == ""
+
+    # Test natural language & directive channel parsing
+    parsed_only_li = parse_user_request(
+        "https://github.com/example-org/demo | sadece linkedin için hazırla"
+    )
+    assert parsed_only_li.target_channels == ["linkedin"]
+
+    parsed_channels = parse_user_request(
+        "https://github.com/example-org/demo | channels: linkedin, x | story mode: hero_story"
+    )
+    assert parsed_channels.target_channels == ["linkedin", "x"]
+    assert parsed_channels.story_mode == "hero_story"

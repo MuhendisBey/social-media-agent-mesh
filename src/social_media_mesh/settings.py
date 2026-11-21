@@ -190,6 +190,9 @@ class RuntimeConfig(BaseModel):
     mermaid_renderer: MermaidRendererConfig = Field(default_factory=MermaidRendererConfig)
     custom_sensitive_terms: list[str] = Field(default_factory=list)
     postiz: PostizConfig = Field(default_factory=PostizConfig)
+    enabled_channels: list[str] = Field(
+        default_factory=lambda: ["linkedin", "x", "instagram"]
+    )
     storage: StorageRetentionConfig = Field(default_factory=StorageRetentionConfig)
     output_base_dir: str = Field(default="outputs")
 

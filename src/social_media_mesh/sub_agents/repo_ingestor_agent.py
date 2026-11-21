@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
+from typing import Any
 
 from google.adk.agents import BaseAgent, InvocationContext
 from google.adk.events import Event, EventActions
@@ -81,23 +82,29 @@ class RepoIngestorAgent(BaseAgent):
             )
             return
 
+        target_channels = parsed.target_channels or ctx.session.state.get("target_channels")
+        channels_str = ", ".join(target_channels) if target_channels else "all"
+
         brief_note = f", brief='{user_brief[:80]}'" if user_brief else ""
+        channels_note = f", channels=[{channels_str}]"
         summary = (
             f"Ingested `{packed.project_name}` ({len(packed.included_files)} files included, "
             f"{packed.skipped_files} excluded, {len(packed.markdown)} chars"
             f"{', truncated to budget' if packed.truncated else ''}; "
-            f"story_mode=`{mode_key}`{brief_note})."
+            f"story_mode=`{mode_key}`{channels_note}{brief_note})."
         )
+        delta: dict[str, Any] = {
+            "repo_source": packed.source,
+            "project_name": packed.project_name,
+            "repo_context": packed.markdown,
+            "story_mode": mode_key,
+            "user_brief": user_brief,
+        }
+        if target_channels is not None:
+            delta["target_channels"] = target_channels
+
         yield Event(
             author=self.name,
             content=types.Content(role="model", parts=[types.Part(text=summary)]),
-            actions=EventActions(
-                state_delta={
-                    "repo_source": packed.source,
-                    "project_name": packed.project_name,
-                    "repo_context": packed.markdown,
-                    "story_mode": mode_key,
-                    "user_brief": user_brief,
-                }
-            ),
+            actions=EventActions(state_delta=delta),
         )

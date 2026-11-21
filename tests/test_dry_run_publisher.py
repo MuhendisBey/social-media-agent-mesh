@@ -150,6 +150,13 @@ def test_dry_run_publisher_writes_preview_and_manifest(tmp_path: Path) -> None:
     manifest_data = json.loads(manifest_file.read_text(encoding="utf-8"))
     assert manifest_data["sequence"] == ["linkedin", "x", "instagram"]
 
+    # Test selective channel publishing
+    res_selective = publisher.publish_all(campaign, enabled_channels=["linkedin"])
+    assert res_selective["sequence"] == ["linkedin"]
+    assert res_selective["results"]["linkedin"]["status"] == "dry_run_staged"
+    assert res_selective["results"]["x"]["status"] == "skipped"
+    assert res_selective["results"]["instagram"]["status"] == "skipped"
+
 
 async def test_publish_campaign_hitl_gate_and_auto_approval(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

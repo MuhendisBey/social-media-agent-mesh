@@ -231,11 +231,15 @@ class ParsedUserRequest(BaseModel):
 
     repo_source: str | None = None
     story_mode: str | None = None
+    target_channels: list[str] | None = None
     user_brief: str = ""
 
 
 _STORY_MODE_DIRECTIVE_RE = re.compile(
-    r"(?i)\b(?:story[\s_-]*mode|hikaye[\s_-]*modu|mode)\s*[:=]\s*([^\|\n,;]+)"
+    r"(?i)\b(?:story[\s_-]*mode|hikaye[\s_-]*modu|mode)\s*[:=]\s*([^\|\n;]+)"
+)
+_CHANNEL_DIRECTIVE_RE = re.compile(
+    r"(?i)\b(?:channels?|kanallar?|yayin[\s_-]*kanallari?)\s*[:=]\s*([^\|\n;]+)"
 )
 _INLINE_STORY_MODE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("hero_story", re.compile(r"(?i)\bhero[\s_-]+story\b")),
@@ -244,6 +248,55 @@ _INLINE_STORY_MODE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("contrarian_hook", re.compile(r"(?i)\bcontrarian[\s_-]+hook\b")),
     ("deep_dive", re.compile(r"(?i)\bdeep[\s_-]+dive\b")),
 )
+
+_KNOWN_CHANNELS = frozenset({"linkedin", "x", "twitter", "instagram", "ig"})
+
+
+def _extract_target_channels(text: str) -> tuple[list[str] | None, str]:
+    """Detect explicitly requested social media channels from prompt text."""
+    # 1. Explicit directive: channel(s): linkedin, x
+    directive_match = _CHANNEL_DIRECTIVE_RE.search(text)
+    if directive_match:
+        raw_val = directive_match.group(1).lower()
+        channels: list[str] = []
+        for token in re.split(r"[\s,+/&]+", raw_val):
+            token = token.strip().strip("'\"")
+            if token in ("x", "twitter"):
+                channels.append("x")
+            elif token == "linkedin":
+                channels.append("linkedin")
+            elif token in ("instagram", "ig"):
+                channels.append("instagram")
+        cleaned_text = (
+            text[: directive_match.start()] + " " + text[directive_match.end() :]
+        )
+        if channels:
+            # preserve order, unique
+            seen = set()
+            unique_channels = [c for c in channels if not (c in seen or seen.add(c))]
+            return unique_channels, cleaned_text
+
+    # 2. Natural language patterns: "sadece linkedin", "only linkedin", "just x"
+    only_re = re.compile(
+        r"(?i)\b(?:sadece|yalnizca|only|just)\s+([a-z0-9\s,&+/_-]+?)(?:\s+(?:icin|için|for|de|da|veya|ve|\.|$))"
+    )
+    for m in only_re.finditer(text):
+        target_str = m.group(1).lower()
+        matched = []
+        for word in re.split(r"[\s,+/&]+", target_str):
+            if word in ("linkedin",):
+                matched.append("linkedin")
+            elif word in ("x", "twitter"):
+                matched.append("x")
+            elif word in ("instagram", "ig"):
+                matched.append("instagram")
+        if matched:
+            seen = set()
+            unique_channels = [c for c in matched if not (c in seen or seen.add(c))]
+            cleaned_text = text[: m.start()] + " " + text[m.end() :]
+            return unique_channels, cleaned_text
+
+    return None, text
 
 
 def is_remote_repo_url(source: str) -> bool:
@@ -301,12 +354,14 @@ def _strip_source_from_prompt(text: str, repo_source: str | None) -> str:
 
 
 def parse_user_request(text: str) -> ParsedUserRequest:
-    """Extract `repo_source`, optional `story_mode` directive, and `user_brief`."""
+    """Extract `repo_source`, optional `story_mode`, `target_channels`, and `user_brief`."""
     if not text or not text.strip():
         return ParsedUserRequest()
 
     repo_source = extract_repo_source(text)
     working = _strip_source_from_prompt(text, repo_source)
+
+    target_channels, working = _extract_target_channels(working)
 
     story_mode: str | None = None
     directive_match = _STORY_MODE_DIRECTIVE_RE.search(working)
@@ -331,6 +386,7 @@ def parse_user_request(text: str) -> ParsedUserRequest:
     return ParsedUserRequest(
         repo_source=repo_source,
         story_mode=story_mode,
+        target_channels=target_channels,
         user_brief=user_brief,
     )
 

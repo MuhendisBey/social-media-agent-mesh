@@ -131,6 +131,12 @@ postiz:
     x: ""
     instagram: ""
 
+# Default enabled channels when not specified in user prompt:
+enabled_channels:
+  - "linkedin"
+  - "x"
+  - "instagram"
+
 # Automatic self-pruning retention policy for disk outputs & persistent ADK sessions/artifacts
 # Set any numeric limit to 0 to disable that specific bound.
 storage:
