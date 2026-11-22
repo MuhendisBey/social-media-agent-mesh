@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
 import zlib
 from pathlib import Path
 from typing import Iterable
@@ -150,6 +151,19 @@ def _encode_kroki_get(mermaid_source: str) -> str:
     return base64.urlsafe_b64encode(compressed).decode("ascii")
 
 
+def sanitize_mermaid_source(source: str) -> str:
+    """Quote unquoted edge labels containing special characters to prevent Mermaid parser errors."""
+    def quote_edge(match: re.Match[str]) -> str:
+        prefix = match.group(1)
+        label = match.group(2).strip()
+        if (label.startswith('"') and label.endswith('"')) or not label:
+            return f"{prefix}|{label}|"
+        cleaned_label = label.replace('"', '\\"')
+        return f'{prefix}|"{cleaned_label}"|'
+
+    return re.sub(r"(-->|-\.->|==>|--)\s*\|([^|]+)\|", quote_edge, source)
+
+
 def render_mermaid_diagram(
     mermaid_source: str,
     output_dir: Path,
@@ -163,7 +177,7 @@ def render_mermaid_diagram(
     - On network/HTTP failure: `(None, output_dir / 'x_architecture.mmd')`
     """
     output_dir.mkdir(parents=True, exist_ok=True)
-    cleaned = mermaid_source.strip()
+    cleaned = sanitize_mermaid_source(mermaid_source.strip())
     if not cleaned:
         return (None, None)
 

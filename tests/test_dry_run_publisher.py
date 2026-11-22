@@ -303,3 +303,46 @@ def test_postiz_publisher_receipt_and_scheduled_date(tmp_path: Path) -> None:
     assert mock_requests[0]["type"] == "schedule"
     assert mock_requests[0]["date"] == scheduled_ts
 
+
+def test_postiz_publisher_skips_mmd_and_attaches_png_code_cards(tmp_path: Path) -> None:
+    campaign = _make_sample_campaign(tmp_path)
+    # Simulate a run where Mermaid failed and saved an .mmd fallback
+    mmd_fallback = tmp_path / "x_architecture.mmd"
+    mmd_fallback.write_text("flowchart LR\n  A-->B\n", encoding="utf-8")
+    campaign.media_bundle.x_diagram_image = str(mmd_fallback)
+
+    mock_requests: list[dict[str, Any]] = []
+    uploaded_files: list[str] = []
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/upload"):
+            uploaded_files.append("upload_called")
+            return httpx.Response(200, json={"id": "media-code-card", "path": "https://cdn.test/card.png"})
+        if url.endswith("/posts"):
+            data = json.loads(request.content)
+            mock_requests.append(data)
+            return httpx.Response(201, json=[{"id": "post-li-999", "state": "DRAFT"}])
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(mock_handler))
+    publisher = PostizPublisher(
+        base_url="https://postiz.test/api/public/v1",
+        api_key="mock_test_key",
+        post_type="draft",
+        integration_ids={"linkedin": "int-li-1"},
+        client=client,
+    )
+
+    res = publisher.publish_all(campaign, enabled_channels=["linkedin"])
+    li = res["results"]["linkedin"]
+
+    assert li["status"] == "submitted"
+    assert li["attached_image"] == campaign.media_bundle.x_code_images[0]
+    assert len(li["attached_images"]) == 1
+    assert len(uploaded_files) == 1
+    posted_images = mock_requests[0]["posts"][0]["value"][0]["image"]
+    assert len(posted_images) == 1
+    assert posted_images[0]["id"] == "media-code-card"
+
+

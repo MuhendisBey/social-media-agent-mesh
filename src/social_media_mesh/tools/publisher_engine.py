@@ -386,17 +386,26 @@ class PostizPublisher(PublisherInterface):
     def publish_linkedin(self, campaign: CampaignBundle) -> dict[str, Any]:
         integration_id = self._resolve_integration_id("linkedin")
         images: list[dict[str, str]] = []
+        attached_assets: list[str] = []
 
-        # Optional visual asset: prefer architecture diagram, then first code card
-        candidate_img = campaign.media_bundle.x_diagram_image or (
-            campaign.media_bundle.x_code_images[0]
-            if campaign.media_bundle.x_code_images
-            else None
-        )
-        if candidate_img:
-            uploaded = self._upload_media(candidate_img)
+        # Collect valid raster image assets (.png, .jpg, etc.), strictly excluding .mmd fallbacks
+        valid_img_extensions = {".png", ".jpg", ".jpeg", ".webp"}
+        image_candidates: list[str] = []
+        if (
+            campaign.media_bundle.x_diagram_image
+            and Path(campaign.media_bundle.x_diagram_image).suffix.lower() in valid_img_extensions
+        ):
+            image_candidates.append(campaign.media_bundle.x_diagram_image)
+        for code_img in campaign.media_bundle.x_code_images:
+            if Path(code_img).suffix.lower() in valid_img_extensions:
+                image_candidates.append(code_img)
+
+        # Upload candidate images (prefer diagram, plus rendered code cards)
+        for candidate in image_candidates:
+            uploaded = self._upload_media(candidate)
             if uploaded:
                 images.append(uploaded)
+                attached_assets.append(candidate)
 
         values: list[dict[str, Any]] = [
             {"content": campaign.linkedin_draft.full_text, "image": images}
@@ -417,7 +426,8 @@ class PostizPublisher(PublisherInterface):
             "publish_date": target_date,
             "post_id": post_id,
             "integration_id": integration_id,
-            "attached_image": candidate_img,
+            "attached_image": attached_assets[0] if attached_assets else None,
+            "attached_images": attached_assets,
             "response": response,
         }
 
@@ -429,11 +439,15 @@ class PostizPublisher(PublisherInterface):
             campaign.x_draft.code_snippets,
             campaign.media_bundle.x_code_images,
         ):
-            uploaded = self._upload_media(img_path)
-            if uploaded:
-                tweet_images.setdefault(snippet.tweet_index, []).append(uploaded)
+            if Path(img_path).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:
+                uploaded = self._upload_media(img_path)
+                if uploaded:
+                    tweet_images.setdefault(snippet.tweet_index, []).append(uploaded)
 
-        if campaign.media_bundle.x_diagram_image:
+        if (
+            campaign.media_bundle.x_diagram_image
+            and Path(campaign.media_bundle.x_diagram_image).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}
+        ):
             diag_uploaded = self._upload_media(campaign.media_bundle.x_diagram_image)
             if diag_uploaded:
                 last_idx = max(0, len(campaign.x_draft.tweets) - 1)

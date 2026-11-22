@@ -18,7 +18,12 @@ from social_media_mesh.tools.qa_tools import (
     update_linkedin_draft,
     update_x_draft,
 )
-from social_media_mesh.tools.x_asset_renderer import PNG_MAGIC, render_code_card_png, render_mermaid_diagram
+from social_media_mesh.tools.x_asset_renderer import (
+    PNG_MAGIC,
+    render_code_card_png,
+    render_mermaid_diagram,
+    sanitize_mermaid_source,
+)
 
 
 class _MockToolContext:
@@ -118,3 +123,18 @@ def test_qa_tools_security_guard_escalation_and_schema_updates() -> None:
     res_ok = approve_and_exit_loop(clean_ctx)  # type: ignore[arg-type]
     assert res_ok["approved"] is True
     assert clean_ctx.actions.escalate is True
+
+
+def test_sanitize_mermaid_source_quotes_special_edges() -> None:
+    raw = (
+        "flowchart LR\n"
+        "  Client --> GW\n"
+        "  Consumer -->|@FeignClient producer| Producer\n"
+        "  Producer -.->|Register & Fetch| Eureka\n"
+        '  GW -->|"Already Quoted"| Eureka\n'
+    )
+    sanitized = sanitize_mermaid_source(raw)
+    assert 'Consumer -->|"@FeignClient producer"| Producer' in sanitized
+    assert 'Producer -.->|"Register & Fetch"| Eureka' in sanitized
+    assert 'GW -->|"Already Quoted"| Eureka' in sanitized
+
