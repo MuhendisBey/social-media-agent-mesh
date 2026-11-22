@@ -21,8 +21,9 @@ from social_media_mesh.schemas import (
     MediaBundleSchema,
     XThreadSchema,
 )
+import httpx
 from social_media_mesh.tools.media_engine import ComfyStubEngine
-from social_media_mesh.tools.publisher_engine import DryRunPublisher, publish_campaign
+from social_media_mesh.tools.publisher_engine import DryRunPublisher, PostizPublisher, publish_campaign
 from social_media_mesh.tools.x_asset_renderer import render_code_card_png
 
 
@@ -259,3 +260,46 @@ async def test_publish_campaign_works_with_real_adk_state(
         "campaign_preview.md",
         "campaign_manifest.json",
     ]
+
+
+def test_postiz_publisher_receipt_and_scheduled_date(tmp_path: Path) -> None:
+    campaign = _make_sample_campaign(tmp_path)
+    mock_requests: list[dict[str, Any]] = []
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/upload"):
+            return httpx.Response(200, json={"id": "media-1", "path": "https://cdn.test/media-1.png"})
+        if url.endswith("/posts"):
+            data = json.loads(request.content)
+            mock_requests.append(data)
+            return httpx.Response(201, json=[{"id": "post-xyz-123", "state": "DRAFT"}])
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(mock_handler))
+    scheduled_ts = "2026-11-25T10:00:00.000Z"
+    publisher = PostizPublisher(
+        base_url="https://postiz.test/api/public/v1",
+        api_key="mock_test_key",
+        post_type="schedule",
+        scheduled_date=scheduled_ts,
+        integration_ids={"linkedin": "int-li-1", "x": "int-x-1"},
+        client=client,
+    )
+
+    res = publisher.publish_all(campaign, enabled_channels=["linkedin"])
+    assert res["status"] == "published"
+    assert res["mode"] == "postiz"
+    assert "timestamp_utc" in res
+    assert res["sequence"] == ["linkedin"]
+
+    li = res["results"]["linkedin"]
+    assert li["status"] == "submitted"
+    assert li["post_type"] == "schedule"
+    assert li["publish_date"] == scheduled_ts
+    assert li["post_id"] == "post-xyz-123"
+    assert li["integration_id"] == "int-li-1"
+    assert len(mock_requests) == 1
+    assert mock_requests[0]["type"] == "schedule"
+    assert mock_requests[0]["date"] == scheduled_ts
+

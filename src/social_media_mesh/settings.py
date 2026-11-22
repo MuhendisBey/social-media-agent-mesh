@@ -116,6 +116,7 @@ class PostizConfig(BaseModel):
     """Postiz REST API publishing options."""
 
     post_type: PostizPostTypeStr = Field(default="draft")
+    scheduled_date: str | None = Field(default=None)
     timeout_sec: int = Field(default=30, ge=1)
     integration_ids: dict[str, str] = Field(
         default_factory=lambda: {"linkedin": "", "x": "", "instagram": ""}

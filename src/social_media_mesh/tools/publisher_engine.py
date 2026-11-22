@@ -83,6 +83,7 @@ class PublisherInterface(ABC):
             "mode": self.mode_name,
             "sequence": sequence,
             "results": results,
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         }
 
 
@@ -273,6 +274,7 @@ class PostizPublisher(PublisherInterface):
         base_url: str,
         api_key: str,
         post_type: str = "draft",
+        scheduled_date: str | None = None,
         integration_ids: dict[str, str] | None = None,
         timeout_sec: int = 30,
         client: httpx.Client | None = None,
@@ -285,6 +287,7 @@ class PostizPublisher(PublisherInterface):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key.strip()
         self.post_type = post_type
+        self.scheduled_date = scheduled_date
         self.integration_ids = dict(integration_ids or {})
         self.timeout_sec = timeout_sec
         self._client = client
@@ -342,10 +345,21 @@ class PostizPublisher(PublisherInterface):
             if owns:
                 client.close()
 
-    def _create_post(self, integration_id: str, values: list[dict[str, Any]], provider_type: str) -> dict[str, Any]:
+    def _create_post(
+        self,
+        integration_id: str,
+        values: list[dict[str, Any]],
+        provider_type: str,
+        publish_date: str | None = None,
+    ) -> tuple[dict[str, Any] | list[Any], str]:
+        target_date = (
+            publish_date
+            or self.scheduled_date
+            or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        )
         payload = {
             "type": self.post_type,
-            "date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+            "date": target_date,
             "shortLink": False,
             "tags": [],
             "posts": [
@@ -364,7 +378,7 @@ class PostizPublisher(PublisherInterface):
                 json=payload,
             )
             resp.raise_for_status()
-            return resp.json()
+            return resp.json(), target_date
         finally:
             if owns:
                 client.close()
@@ -387,10 +401,22 @@ class PostizPublisher(PublisherInterface):
         values: list[dict[str, Any]] = [
             {"content": campaign.linkedin_draft.full_text, "image": images}
         ]
-        response = self._create_post(integration_id, values, provider_type="linkedin")
+        response, target_date = self._create_post(
+            integration_id, values, provider_type="linkedin"
+        )
+        post_id = None
+        if isinstance(response, list) and response and isinstance(response[0], dict):
+            post_id = response[0].get("id")
+        elif isinstance(response, dict):
+            post_id = response.get("id")
+
         return {
             "channel": "linkedin",
             "status": "submitted",
+            "post_type": self.post_type,
+            "publish_date": target_date,
+            "post_id": post_id,
+            "integration_id": integration_id,
             "attached_image": candidate_img,
             "response": response,
         }
@@ -417,8 +443,24 @@ class PostizPublisher(PublisherInterface):
             {"content": tweet, "image": tweet_images.get(idx, [])}
             for idx, tweet in enumerate(campaign.x_draft.tweets)
         ]
-        response = self._create_post(integration_id, values, provider_type="x")
-        return {"channel": "x", "status": "submitted", "response": response}
+        response, target_date = self._create_post(
+            integration_id, values, provider_type="x"
+        )
+        post_id = None
+        if isinstance(response, list) and response and isinstance(response[0], dict):
+            post_id = response[0].get("id")
+        elif isinstance(response, dict):
+            post_id = response.get("id")
+
+        return {
+            "channel": "x",
+            "status": "submitted",
+            "post_type": self.post_type,
+            "publish_date": target_date,
+            "post_id": post_id,
+            "integration_id": integration_id,
+            "response": response,
+        }
 
     def publish_instagram(self, campaign: CampaignBundle) -> dict[str, Any]:
         # v1.0 produces a Phase 2 ComfyUI JSON stub rather than an MP4 video asset.
@@ -439,6 +481,7 @@ def create_publisher(config: RuntimeConfig, env: EnvSettings) -> PublisherInterf
             base_url=env.publisher_base_url or "",
             api_key=env.publisher_api_key or "",
             post_type=config.postiz.post_type,
+            scheduled_date=config.postiz.scheduled_date,
             integration_ids=config.postiz.integration_ids,
             timeout_sec=config.postiz.timeout_sec,
         )

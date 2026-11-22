@@ -8,7 +8,7 @@
 # Human-in-the-Loop approval gate before publishing:
 #   false -> PublishingHouse pauses via ADK request_confirmation and awaits approval
 #   true  -> PublishingHouse publishes automatically after QA passes
-auto_approval: false
+auto_approval: true
 
 # Publisher strategy:
 #   dry_run -> Writes campaign_preview.md, PNGs, and ComfyUI JSON to outputs/
@@ -125,6 +125,7 @@ custom_sensitive_terms: []
 # Postiz API settings (used when publisher_mode: "postiz")
 postiz:
   post_type: "draft"  # "draft" | "now" | "schedule"
+  scheduled_date: null  # Optional ISO 8601 date (e.g. "2026-11-23T09:00:00.000Z") when post_type: "schedule"
   timeout_sec: 30
   integration_ids:
     linkedin: ""
