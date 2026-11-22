@@ -60,9 +60,16 @@ class RepoIngestorAgent(BaseAgent):
             return
 
         cfg = load_runtime_config()
-        requested_mode = parsed.story_mode or ctx.session.state.get("story_mode")
+        if parsed.repo_source:
+            requested_mode = parsed.story_mode
+            user_brief = parsed.user_brief
+            target_channels = parsed.target_channels
+        else:
+            requested_mode = parsed.story_mode or ctx.session.state.get("story_mode")
+            user_brief = parsed.user_brief or str(ctx.session.state.get("user_brief", "") or "")
+            target_channels = parsed.target_channels or ctx.session.state.get("target_channels")
+
         mode_key, _ = cfg.resolve_story_mode(requested_mode)
-        user_brief = parsed.user_brief or str(ctx.session.state.get("user_brief", "") or "")
 
         try:
             packed = pack_repository(
@@ -70,6 +77,7 @@ class RepoIngestorAgent(BaseAgent):
                 max_repo_chars=cfg.repo_ingestion.max_repo_chars,
                 max_file_bytes=cfg.repo_ingestion.max_file_bytes,
                 clone_timeout_sec=cfg.repo_ingestion.clone_timeout_sec,
+                user_brief=user_brief,
             )
         except Exception as exc:
             ctx.end_invocation = True
@@ -82,7 +90,6 @@ class RepoIngestorAgent(BaseAgent):
             )
             return
 
-        target_channels = parsed.target_channels or ctx.session.state.get("target_channels")
         channels_str = ", ".join(target_channels) if target_channels else "all"
 
         brief_note = f", brief='{user_brief[:80]}'" if user_brief else ""
@@ -100,7 +107,7 @@ class RepoIngestorAgent(BaseAgent):
             "story_mode": mode_key,
             "user_brief": user_brief,
         }
-        if target_channels is not None:
+        if parsed.repo_source or target_channels is not None:
             delta["target_channels"] = target_channels
 
         yield Event(

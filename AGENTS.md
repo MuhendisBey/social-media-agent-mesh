@@ -1,5 +1,5 @@
 # `social-media-agent-mesh` Engineering Handbook (`AGENTS.md`)
-*Current Version: `v1.0.0` (Production Release) | Status: 31/31 offline tests passing; verified & running on live homelab LXC*
+*Current Version: `v1.1.0` (Production Release) | Status: 35/35 offline tests passing; verified & running on live homelab LXC*
 
 This document gives any new engineering or agent session complete context on architecture, invariants, module layout, verified SDK behavior, and next milestones—without exposing secrets or operational endpoints.
 
@@ -116,11 +116,13 @@ cd social-media-agent-mesh
 
 ## 6. Current Milestone & Next Backlog
 
-- **Completed (`v0.1.0`):** Core pipeline, tools, ADK topology, `src/` layout refactor, MIT license, CI workflow, architecture/deployment/ADR docs, 18/18 deterministic tests passing.
-- **Next Steps (Pre-`v1.0.0` Live Validation):**
-  1. Configure real credentials via `.env` locally or `just edit-secrets` + `deploy.local.env` in `social-media-agent-mesh-ops`.
-  2. Run first end-to-end live Gemini campaign in `publisher_mode: dry_run` and verify `outputs/<timestamp>_<project>/campaign_preview.md`, PNGs, and HITL confirmation pause/resume.
-  3. Deploy `v0.1.0` image via `just deploy` on target homelab host and verify zero-restart `just sync-config`.
-  4. Verify GHCR container package visibility remains **`Private`** (*"Inherit access from repository"* disabled) before switching `social-media-agent-mesh` to `Public`.
-  5. After live verification passes end-to-end, promote version to `v1.0.0`.
-  6. **Phase 2:** Implement `RemoteComfyEngine(MediaEngineInterface)` in `tools/media_engine.py` for serverless GPU ComfyUI rendering.
+- **Completed (`v1.1.0`):**
+  - Autonomous AI story mode selection (`default_story_mode: "auto"`): `TechWriterAgent` picks the best narrative mode (`selected_story_mode` + `story_mode_rationale`) from the catalog when omitted and propagates it consistently to all downstream agents.
+  - Brief-aware smart repository packing (`repo_packer.py`): prioritizes `src/` code over `docs/`, `AGENTS.md`, and `tests/`, boosts Turkish + English keyword matches from `user_brief`, and raises `max_repo_chars` default to `360000`.
+  - Clean multi-turn state isolation in `RepoIngestorAgent` (`story_mode`, `user_brief`, `target_channels` reset on fresh repo URL requests).
+  - `35/35` deterministic offline tests passing (`pytest -v`).
+- **Completed (`v1.0.0`):** Core pipeline, tools, ADK topology, `src/` layout refactor, Postiz draft integration, Method A link standard, Mermaid edge sanitization & `.mmd` skip logic, live LXC container deployment.
+- **Next Steps:**
+  1. **Scheduled Publishing:** When ready for timed auto-publishing, configure `post_type: "schedule"` + `scheduled_date` in `social-media-agent-mesh-ops/stacks/social-media-mesh/runtime_config.yaml` and run `just sync-config`.
+  2. **Public Readiness Check:** Verify GHCR container package visibility remains **`Private`** (*"Inherit access from repository"* disabled) before switching `social-media-agent-mesh` to `Public`.
+  3. **Phase 2 Video Engine:** Implement `RemoteComfyEngine(MediaEngineInterface)` in `tools/media_engine.py` for serverless GPU ComfyUI rendering.

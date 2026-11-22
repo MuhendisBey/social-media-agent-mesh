@@ -78,7 +78,7 @@ class CharLimitsConfig(BaseModel):
 class ContentStrategyConfig(BaseModel):
     """Social-media-agency narrative defaults, pacing targets, and story modes."""
 
-    default_story_mode: str = Field(default="hero_story")
+    default_story_mode: str = Field(default="auto")
     perspective: PerspectiveStr = Field(default="first_person_builder")
     linkedin_target_min_chars: int = Field(default=900, ge=100)
     linkedin_target_max_chars: int = Field(default=1400, ge=200)
@@ -97,7 +97,7 @@ class ContentStrategyConfig(BaseModel):
 class RepoIngestionConfig(BaseModel):
     """Bounds for deterministic repository cloning and packing."""
 
-    max_repo_chars: int = Field(default=60000, ge=500)
+    max_repo_chars: int = Field(default=360000, ge=500)
     max_file_bytes: int = Field(default=262144, ge=1024)
     clone_timeout_sec: int = Field(default=60, ge=5)
 
@@ -221,6 +221,13 @@ class RuntimeConfig(BaseModel):
         """Resolve a requested or default story mode into `(mode_key, guidance)`."""
         raw = (requested_mode or "").strip() or self.content_strategy.default_story_mode
         normalized = re.sub(r"[\s-]+", "_", raw.lower()).strip("_")
+
+        if normalized in {"auto", "otomatik", "automatic"}:
+            return (
+                "auto",
+                "Autonomously choose the single best narrative mode from the configured "
+                "story_modes catalog based on the repository and Author's Brief.",
+            )
 
         modes = self.content_strategy.story_modes
         if normalized in modes:

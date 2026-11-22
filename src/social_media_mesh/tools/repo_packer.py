@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import difflib
 import fnmatch
 import re
 import subprocess
 import tempfile
+import unicodedata
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -174,12 +176,199 @@ PRIORITY_FILENAMES: frozenset[str] = frozenset(
         "package.json",
         "cargo.toml",
         "go.mod",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
         "dockerfile",
         "docker-compose.yml",
         "docker-compose.yaml",
         "makefile",
     }
 )
+
+CODE_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".py",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".go",
+        ".rs",
+        ".java",
+        ".kt",
+        ".c",
+        ".cpp",
+        ".h",
+        ".hpp",
+        ".cs",
+        ".rb",
+        ".sh",
+        ".zsh",
+        ".sql",
+    }
+)
+
+BRIEF_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "with",
+        "this",
+        "that",
+        "from",
+        "about",
+        "into",
+        "onto",
+        "over",
+        "under",
+        "your",
+        "our",
+        "you",
+        "are",
+        "was",
+        "were",
+        "have",
+        "has",
+        "had",
+        "can",
+        "could",
+        "will",
+        "would",
+        "should",
+        "all",
+        "now",
+        "how",
+        "why",
+        "what",
+        "when",
+        "where",
+        "who",
+        "just",
+        "only",
+        "focus",
+        "theme",
+        "post",
+        "posts",
+        "write",
+        "make",
+        "create",
+        "build",
+        "built",
+        "using",
+        "based",
+        "repo",
+        "repository",
+        "github",
+        "project",
+        "system",
+        "also",
+        "like",
+        "here",
+        "more",
+        "most",
+        "very",
+        "story",
+        "mode",
+        "linkedin",
+        "twitter",
+        "instagram",
+        "channel",
+        "channels",
+        "icin",
+        "ile",
+        "bir",
+        "iki",
+        "ama",
+        "fakat",
+        "veya",
+        "yada",
+        "gibi",
+        "artik",
+        "tum",
+        "butun",
+        "her",
+        "kendi",
+        "bunu",
+        "sunu",
+        "bana",
+        "benim",
+        "bizim",
+        "olarak",
+        "uzerine",
+        "uzerinde",
+        "hakkinda",
+        "odak",
+        "odaklanmak",
+        "istedigim",
+        "nokta",
+        "tema",
+        "yazi",
+        "yaz",
+        "hazirla",
+        "paylas",
+        "paylasim",
+        "ustelik",
+        "kadar",
+        "nasil",
+        "nerede",
+        "sadece",
+        "yalnizca",
+        "mesela",
+        "ornegin",
+        "soyle",
+        "boyle",
+        "daha",
+        "cok",
+        "yani",
+        "olan",
+        "oldu",
+        "aldim",
+        "aldi",
+        "kurmak",
+        "takip",
+        "edebiliyorum",
+        "dayanarak",
+        "olusturduk",
+        "hikaye",
+        "modu",
+        "kanallar",
+        "kanal",
+        "sistem",
+        "sistemi",
+    }
+)
+
+TR_EN_TECH_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "termal": ("thermal", "heat", "temp"),
+    "isit": ("heat", "heating", "thermal"),
+    "sogut": ("cool", "cooling", "thermal"),
+    "ikiz": ("twin", "model", "simulat"),
+    "matematik": ("math", "formula", "equation", "calc", "physics"),
+    "formul": ("formula", "equation", "math", "calc", "coeff"),
+    "ucuz": ("cost", "price", "cheap", "tariff", "optimi"),
+    "efektif": ("efficien", "optimi", "cop"),
+    "enerji": ("energy", "power", "watt", "kwh"),
+    "maliyet": ("cost", "price", "tariff"),
+    "sicaklik": ("temp", "temperature", "thermal"),
+    "nem": ("humid", "psychro", "dew"),
+    "ajan": ("agent", "llm", "tool"),
+    "mimari": ("arch", "design", "pipeline"),
+    "guvenlik": ("security", "auth", "guard", "secret"),
+    "veritabani": ("database", "store", "sql", "sqlite", "postgres"),
+    "onbellek": ("cache", "redis"),
+    "zamanlayici": ("schedul", "cron", "timer"),
+    "bildirim": ("notif", "alert", "announc"),
+    "filtre": ("filter", "gateway", "middleware"),
+    "yonlendir": ("route", "router", "proxy", "gateway"),
+    "dagitim": ("deploy", "docker", "compose"),
+    "yapilandir": ("config", "setting"),
+    "hafiza": ("memory", "store"),
+    "izle": ("monitor", "track", "metric", "telemetry"),
+}
+
+_TR_ASCII_MAP = str.maketrans("ıİğĞüÜşŞöÖçÇ", "iigguussoocc")
 
 EXT_TO_LANG: dict[str, str] = {
     ".py": "python",
@@ -432,14 +621,99 @@ def _is_binary_bytes(raw: bytes) -> bool:
     return b"\x00" in raw[:4096]
 
 
-def _file_priority(rel_path: Path) -> tuple[int, str]:
+def _fold_ascii(text: str) -> str:
+    mapped = text.translate(_TR_ASCII_MAP).lower()
+    normalized = unicodedata.normalize("NFKD", mapped)
+    return "".join(ch for ch in normalized if unicodedata.category(ch) != "Mn")
+
+
+def _extract_brief_keywords(user_brief: str) -> set[str]:
+    if not user_brief or not user_brief.strip():
+        return set()
+    folded = _fold_ascii(user_brief)
+    tokens = re.findall(r"[a-z0-9]+", folded)
+    keywords: set[str] = set()
+    for token in tokens:
+        if len(token) < 3 or token in BRIEF_STOPWORDS:
+            continue
+        keywords.add(token)
+        for tr_prefix, en_terms in TR_EN_TECH_SYNONYMS.items():
+            if token.startswith(tr_prefix):
+                keywords.update(en_terms)
+    return keywords
+
+
+def _is_test_file(rel_path: Path) -> bool:
+    lower_name = rel_path.name.lower()
+    return (
+        any(part.lower() in {"tests", "test", "__tests__"} for part in rel_path.parts)
+        or lower_name.startswith("test_")
+        or lower_name.endswith(
+            ("_test.py", "_test.go", ".spec.ts", ".spec.js", ".test.ts", ".test.js")
+        )
+    )
+
+
+def _is_code_file(rel_path: Path) -> bool:
+    return rel_path.suffix.lower() in CODE_EXTENSIONS
+
+
+def _score_file_relevance(rel_path: Path, full_path: Path, keywords: set[str]) -> int:
+    if not keywords:
+        return 0
+    score = 0
+    path_tokens = re.findall(r"[a-z0-9]+", _fold_ascii(rel_path.as_posix()))
+    for kw in keywords:
+        if any(
+            pt == kw
+            or (
+                len(kw) >= 4
+                and (pt.startswith(kw) or (len(pt) >= 4 and kw.startswith(pt)))
+            )
+            for pt in path_tokens
+        ):
+            score += 10
+        elif len(kw) >= 5 and any(
+            len(pt) >= 5 and difflib.SequenceMatcher(None, kw, pt).ratio() >= 0.80
+            for pt in path_tokens
+        ):
+            score += 8
+
+    try:
+        with full_path.open("rb") as fh:
+            raw = fh.read(16384)
+    except OSError:
+        return score
+
+    if _is_binary_bytes(raw):
+        return score
+
+    try:
+        folded_preview = _fold_ascii(raw.decode("utf-8", errors="ignore"))
+    except UnicodeDecodeError:
+        return score
+
+    for kw in keywords:
+        if len(kw) >= 4 and kw in folded_preview:
+            score += 2
+
+    return score
+
+
+def _file_priority(
+    rel_path: Path, *, relevance_score: int = 0
+) -> tuple[int, int, int, str]:
     lower_str = rel_path.as_posix().lower()
     lower_name = rel_path.name.lower()
     if lower_name in PRIORITY_FILENAMES:
-        return (0, lower_str)
-    if any(part in {"tests", "test", "__tests__"} for part in rel_path.parts) or lower_name.startswith("test_"):
-        return (2, lower_str)
-    return (1, lower_str)
+        return (0, 0, -relevance_score, lower_str)
+    if _is_test_file(rel_path):
+        return (4, 0, -relevance_score, lower_str)
+    if relevance_score > 0:
+        return (1, 0 if _is_code_file(rel_path) else 1, -relevance_score, lower_str)
+    if _is_code_file(rel_path):
+        return (2, 0, 0, lower_str)
+    return (3, 0, 0, lower_str)
 
 
 def _language_hint(path: Path) -> str:
@@ -470,6 +744,7 @@ def _pack_directory(
     is_remote: bool,
     max_repo_chars: int,
     max_file_bytes: int,
+    user_brief: str = "",
 ) -> PackedRepository:
     candidates: list[Path] = []
     skipped_files = 0
@@ -491,7 +766,15 @@ def _pack_directory(
             continue
         candidates.append(rel_path)
 
-    candidates.sort(key=_file_priority)
+    keywords = _extract_brief_keywords(user_brief)
+    scores = (
+        {rel: _score_file_relevance(rel, root / rel, keywords) for rel in candidates}
+        if keywords
+        else {}
+    )
+    candidates.sort(
+        key=lambda rel: _file_priority(rel, relevance_score=scores.get(rel, 0))
+    )
 
     included_files: list[str] = []
     sections: list[str] = []
@@ -582,9 +865,10 @@ def _pack_directory(
 def pack_repository(
     source: str,
     *,
-    max_repo_chars: int = 60000,
+    max_repo_chars: int = 360000,
     max_file_bytes: int = 262144,
     clone_timeout_sec: int = 60,
+    user_brief: str = "",
 ) -> PackedRepository:
     """Deterministically pack a remote Git repo or local project directory into Markdown."""
     cleaned = source.strip()
@@ -603,6 +887,7 @@ def pack_repository(
                 is_remote=True,
                 max_repo_chars=max_repo_chars,
                 max_file_bytes=max_file_bytes,
+                user_brief=user_brief,
             )
 
     local_root = Path(cleaned).expanduser().resolve()
@@ -616,4 +901,5 @@ def pack_repository(
         is_remote=False,
         max_repo_chars=max_repo_chars,
         max_file_bytes=max_file_bytes,
+        user_brief=user_brief,
     )

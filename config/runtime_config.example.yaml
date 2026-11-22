@@ -73,7 +73,7 @@ char_limits:
 
 # Social-media-agency pacing, perspective, and narrative mode presets
 content_strategy:
-  default_story_mode: "hero_story"
+  default_story_mode: "auto"  # "auto" lets TechWriterAgent select the best mode from story_modes
   perspective: "first_person_builder"  # "first_person_builder" | "third_person_analyst"
   linkedin_target_min_chars: 900
   linkedin_target_max_chars: 1400
@@ -106,7 +106,7 @@ content_strategy:
 
 # Repository ingestion budget & safety bounds
 repo_ingestion:
-  max_repo_chars: 60000
+  max_repo_chars: 360000
   max_file_bytes: 262144
   clone_timeout_sec: 60
 

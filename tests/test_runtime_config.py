@@ -92,3 +92,19 @@ def test_content_strategy_hot_reload_and_story_mode_resolution(tmp_path: Path) -
     custom_key, custom_guidance = cfg.resolve_story_mode("war story debugging")
     assert custom_key == "war_story_debugging"
     assert "war story debugging" in custom_guidance
+
+
+def test_default_runtime_config_uses_auto_story_mode_and_360k_repo_budget(
+    tmp_path: Path,
+) -> None:
+    empty_cfg = tmp_path / "empty_runtime_config.yaml"
+    empty_cfg.write_text("", encoding="utf-8")
+
+    cfg = load_runtime_config(empty_cfg)
+    assert cfg.content_strategy.default_story_mode == "auto"
+    assert cfg.repo_ingestion.max_repo_chars == 360000
+
+    for candidate in (None, "auto", "otomatik", "automatic"):
+        mode_key, guidance = cfg.resolve_story_mode(candidate)
+        assert mode_key == "auto"
+        assert "story_modes" in guidance

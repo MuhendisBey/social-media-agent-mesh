@@ -122,3 +122,84 @@ def test_parse_user_request_extracts_story_mode_and_user_brief(tmp_path: Path) -
     )
     assert parsed_channels.target_channels == ["linkedin", "x"]
     assert parsed_channels.story_mode == "hero_story"
+
+
+def test_repo_packer_prioritizes_src_over_docs_and_tests_without_brief(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "layered-repo"
+    repo.mkdir()
+    (repo / "README.md").write_text("# Layered Repo\n", encoding="utf-8")
+    (repo / "AGENTS.md").write_text("# Handbook\n" * 40, encoding="utf-8")
+    docs = repo / "docs"
+    docs.mkdir()
+    (docs / "architecture.md").write_text("# Architecture\n" * 40, encoding="utf-8")
+    src = repo / "src"
+    src.mkdir()
+    (src / "engine.py").write_text("def compute():\n    return 42\n", encoding="utf-8")
+    tests_dir = repo / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "test_engine.py").write_text("def test_compute():\n    assert True\n", encoding="utf-8")
+
+    packed = pack_repository(str(repo), max_repo_chars=20000)
+    idx_readme = packed.included_files.index("README.md")
+    idx_engine = packed.included_files.index("src/engine.py")
+    idx_agents = packed.included_files.index("AGENTS.md")
+    idx_docs = packed.included_files.index("docs/architecture.md")
+    idx_test = packed.included_files.index("tests/test_engine.py")
+
+    assert idx_readme < idx_engine < idx_docs
+    assert idx_engine < idx_agents < idx_test
+
+
+def test_repo_packer_boosts_brief_relevant_files_under_tight_budget(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "smart-heating-mesh"
+    repo.mkdir()
+    (repo / "README.md").write_text("# Smart Heating Mesh\n", encoding="utf-8")
+    (repo / "AGENTS.md").write_text("# Agent Notes\n" + ("notes " * 400), encoding="utf-8")
+
+    docs = repo / "docs"
+    docs.mkdir()
+    (docs / "architecture.md").write_text("# Docs\n" + ("diagram " * 400), encoding="utf-8")
+
+    src_core = repo / "src" / "core"
+    src_core.mkdir(parents=True)
+    (src_core / "alpha.py").write_text("def unrelated_helper():\n    " + ("x = 1\n" * 180), encoding="utf-8")
+    (src_core / "thermal_engine.py").write_text(
+        "def rc_thermal_twin(outdoor_temp: float, price_eur: float) -> float:\n"
+        "    return outdoor_temp * 0.85 + price_eur\n",
+        encoding="utf-8",
+    )
+    (src_core / "psychrometrics.py").write_text(
+        "# Physics formulas for indoor heating humidity and heat capacity\n"
+        "def dew_point_formula(temp_c: float) -> float:\n"
+        "    return temp_c - 2.0\n",
+        encoding="utf-8",
+    )
+
+    tests_dir = repo / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "test_thermal_engine.py").write_text(
+        "def test_thermal_twin():\n    assert True\n", encoding="utf-8"
+    )
+
+    turkish_brief = (
+        "termal ikiz matematiksel formullere dayanarak en ucuz isitma "
+        "metodunu AI agent ile takip"
+    )
+    full_packed = pack_repository(str(repo), max_repo_chars=20000, user_brief=turkish_brief)
+    assert full_packed.included_files.index("src/core/thermal_engine.py") < full_packed.included_files.index("src/core/alpha.py")
+    assert full_packed.included_files.index("src/core/psychrometrics.py") < full_packed.included_files.index("src/core/alpha.py")
+    assert full_packed.included_files.index("src/core/psychrometrics.py") < full_packed.included_files.index("AGENTS.md")
+    assert full_packed.included_files.index("src/core/psychrometrics.py") < full_packed.included_files.index("docs/architecture.md")
+    assert full_packed.included_files.index("docs/architecture.md") < full_packed.included_files.index("tests/test_thermal_engine.py")
+
+    tight_packed = pack_repository(str(repo), max_repo_chars=720, user_brief=turkish_brief)
+    assert tight_packed.truncated is True
+    assert "src/core/thermal_engine.py" in tight_packed.included_files
+    assert "src/core/psychrometrics.py" in tight_packed.included_files
+    assert "tests/test_thermal_engine.py" not in tight_packed.included_files
+    assert "AGENTS.md" not in tight_packed.included_files
+    assert "docs/architecture.md" not in tight_packed.included_files

@@ -309,3 +309,86 @@ def test_repo_link_injection_and_local_path_isolation(
     ):
         assert expected_url not in builder()(public_ctx)  # type: ignore[arg-type]
 
+
+async def test_auto_story_mode_selection_and_downstream_propagation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "thermal-mesh"
+    repo.mkdir()
+    (repo / "README.md").write_text("# Thermal Mesh\n", encoding="utf-8")
+    (repo / "thermal.py").write_text("def step():\n    return 1\n", encoding="utf-8")
+
+    cfg_path = tmp_path / "runtime_config.yaml"
+    cfg_path.write_text("content_strategy:\n  default_story_mode: auto\n", encoding="utf-8")
+    monkeypatch.setenv("RUNTIME_CONFIG_PATH", str(cfg_path))
+
+    # 1. Bare repo prompt without explicit story_mode resolves to 'auto' via RepoIngestorAgent
+    runner = InMemoryRunner(agent=RepoIngestorAgent(), app_name="test_auto_mode")
+    session = await runner.session_service.create_session(app_name="test_auto_mode", user_id="u1")
+    _ = [
+        ev
+        async for ev in runner.run_async(
+            user_id="u1",
+            session_id=session.id,
+            new_message=types.Content(
+                role="user",
+                parts=[types.Part(text=f"{repo} | thermal twin setup in 5 minutes")],
+            ),
+        )
+    ]
+    updated = await runner.session_service.get_session(
+        app_name="test_auto_mode", user_id="u1", session_id=session.id
+    )
+    assert updated is not None
+    assert updated.state["story_mode"] == "auto"
+
+    class _Ctx:
+        def __init__(self, state: dict[str, object]) -> None:
+            self.state = state
+
+    # 2. TechWriterAgent receives full story_modes catalog when active story_mode == 'auto'
+    auto_state: dict[str, object] = {
+        "project_name": "thermal-mesh",
+        "repo_context": "readme",
+        "story_mode": "auto",
+        "user_brief": "thermal twin setup in 5 minutes",
+        "media_bundle": {"output_dir": str(tmp_path)},
+    }
+    tech_prompt = build_tech_writer_instruction()(_Ctx(auto_state))  # type: ignore[arg-type]
+    assert "selected_story_mode" in tech_prompt
+    assert "Available Story Modes Catalog" in tech_prompt
+    for key in ("hero_story", "builder_log", "lessons_learned", "contrarian_hook", "deep_dive"):
+        assert f"`{key}`" in tech_prompt
+
+    # 3. Once TechWriterAgent selects builder_log in master_article, all downstream agents follow it
+    auto_state["master_article"] = {
+        "project_name": "thermal-mesh",
+        "title": "Thermal Twin",
+        "problem_statement": "Costly heating.",
+        "architecture_overview": "RC model.",
+        "full_markdown": "# Thermal Twin",
+        "selected_story_mode": "builder_log",
+        "story_mode_rationale": "Hands-on project build showcase.",
+    }
+    for builder in (
+        build_linkedin_instruction,
+        build_x_thread_instruction,
+        build_ig_director_instruction,
+        build_auditor_instruction,
+        build_revision_instruction,
+    ):
+        prompt = builder()(_Ctx(auto_state))  # type: ignore[arg-type]
+        assert "`builder_log` (auto-selected by TechWriterAgent)" in prompt
+        assert "Hands-on project build showcase." in prompt
+
+    pub_prompt = build_publisher_instruction()(_Ctx(auto_state))  # type: ignore[arg-type]
+    assert "## Story Mode: `builder_log` (auto-selected)" in pub_prompt
+    assert "Hands-on project build showcase." in pub_prompt
+
+    # 4. Explicit request mode overrides master_article.selected_story_mode
+    override_state = dict(auto_state)
+    override_state["story_mode"] = "deep_dive"
+    override_li = build_linkedin_instruction()(_Ctx(override_state))  # type: ignore[arg-type]
+    assert "`deep_dive` —" in override_li
+    assert "auto-selected by TechWriterAgent" not in override_li
+

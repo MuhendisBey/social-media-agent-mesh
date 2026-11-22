@@ -21,14 +21,77 @@ def _format_state_json(value: Any) -> str:
     return json.dumps(value, indent=2, ensure_ascii=False)
 
 
-def _voice_and_guardrails_block(cfg: RuntimeConfig, ctx: ReadonlyContext) -> str:
+def _extract_selected_story_mode(master_article: Any) -> tuple[str | None, str | None]:
+    """Read `(selected_story_mode, story_mode_rationale)` from `master_article` state."""
+    data: Any = master_article
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except (ValueError, TypeError):
+            return None, None
+    if isinstance(data, dict):
+        mode = data.get("selected_story_mode")
+        rationale = data.get("story_mode_rationale")
+    elif data is not None:
+        mode = getattr(data, "selected_story_mode", None)
+        rationale = getattr(data, "story_mode_rationale", None)
+    else:
+        return None, None
+    clean_mode = str(mode).strip() if mode else None
+    clean_rationale = str(rationale).strip() if rationale else None
+    return (clean_mode or None), (clean_rationale or None)
+
+
+def _resolve_effective_story_mode(
+    cfg: RuntimeConfig,
+    ctx: ReadonlyContext,
+    *,
+    for_tech_writer: bool = False,
+) -> tuple[str, str, bool, str | None]:
+    """Return `(mode_key, guidance, auto_selected, rationale)` for the current context."""
+    req_key, req_guidance = cfg.resolve_story_mode(ctx.state.get("story_mode"))
+    if req_key != "auto":
+        return req_key, req_guidance, False, None
+
+    modes = cfg.content_strategy.story_modes
+    if for_tech_writer:
+        catalog_lines = "\n".join(f"  - `{k}`: {desc}" for k, desc in modes.items())
+        auto_guidance = (
+            f"{req_guidance}\n"
+            f"  Inspect the repository and Author's Specific Brief, then populate "
+            f"`selected_story_mode` with the SINGLE best canonical key and explain why in `story_mode_rationale` "
+            f"(e.g., build/setup/practical outcome showcase -> `builder_log`; hitting a bug or migration wall -> `hero_story`; "
+            f"myth-busting insight -> `contrarian_hook`; 3 concrete surprises -> `lessons_learned`; "
+            f"deep systems mechanics -> `deep_dive`).\n"
+            f"  Available Story Modes Catalog:\n{catalog_lines}"
+        )
+        return "auto", auto_guidance, False, None
+
+    chosen, rationale = _extract_selected_story_mode(ctx.state.get("master_article"))
+    if chosen and chosen.lower() not in {"auto", "otomatik", "automatic"}:
+        resolved_key, resolved_guidance = cfg.resolve_story_mode(chosen)
+        return resolved_key, resolved_guidance, True, rationale
+
+    fallback_key = "hero_story" if "hero_story" in modes else (next(iter(modes), "hero_story"))
+    _, fallback_guidance = cfg.resolve_story_mode(fallback_key)
+    return fallback_key, fallback_guidance, True, None
+
+
+def _voice_and_guardrails_block(
+    cfg: RuntimeConfig,
+    ctx: ReadonlyContext,
+    *,
+    for_tech_writer: bool = False,
+) -> str:
     hype_words = ", ".join(cfg.banned_hype_words) if cfg.banned_hype_words else "(none)"
     sensitive = (
         ", ".join(cfg.custom_sensitive_terms)
         if cfg.custom_sensitive_terms
         else "(none configured)"
     )
-    mode_key, mode_guidance = cfg.resolve_story_mode(ctx.state.get("story_mode"))
+    mode_key, mode_guidance, auto_selected, rationale = _resolve_effective_story_mode(
+        cfg, ctx, for_tech_writer=for_tech_writer
+    )
     user_brief = str(ctx.state.get("user_brief", "") or "").strip()
     perspective_instruction = (
         "Write in FIRST PERSON as the engineer who built this system ('I built...', "
@@ -41,11 +104,13 @@ def _voice_and_guardrails_block(cfg: RuntimeConfig, ctx: ReadonlyContext) -> str
         if user_brief
         else ""
     )
+    mode_tag = " (auto-selected by TechWriterAgent)" if auto_selected else ""
+    rationale_note = f" *(Selection rationale: {rationale})*" if (auto_selected and rationale) else ""
     return (
         f"## Language, Story Mode & Engineering Brand Voice\n"
         f"- **Output Language:** `{cfg.content_language}` (write all reader-facing prose in this language; keep code identifiers and technical terms accurate).\n"
         f"- **Perspective:** {perspective_instruction}\n"
-        f"- **Active Story Mode:** `{mode_key}` — {mode_guidance}\n"
+        f"- **Active Story Mode:** `{mode_key}`{mode_tag} — {mode_guidance}{rationale_note}\n"
         f"{brief_line}"
         f"- **Brand Voice:** {cfg.brand_voice}\n"
         f"- **Strictly Banned Hype Words (NEVER use):** {hype_words}\n"
@@ -104,11 +169,13 @@ def build_tech_writer_instruction() -> Callable[[ReadonlyContext], str]:
             "You are the Principal Technical Author (`TechWriterAgent`).\n"
             "Synthesize a deep, accurate, hands-on technical master article strictly grounded in the repository context below.\n"
             "Do NOT invent files, benchmarks, metrics, or capabilities that are absent from the repository.\n"
+            "Concrete first-person setup or hands-on experience context explicitly provided by the author in Author's Specific Brief may be included as the author's own experience as long as it does not contradict the repository.\n"
             "Keep full technical depth here, AND explicitly spotlight the sharpest engineering turning point / 'aha!' discovery so social editors can tell an engaging story.\n\n"
-            f"{_voice_and_guardrails_block(cfg, ctx)}\n"
+            f"{_voice_and_guardrails_block(cfg, ctx, for_tech_writer=True)}\n"
             "## Deliverables (MasterArticleSchema)\n"
             f"- `project_name`: `{project_name}`\n"
             f"{repo_link_line}"
+            "- `selected_story_mode` & `story_mode_rationale`: canonical story mode key (pick the best mode from the catalog when active mode is `auto`, or echo the active mode) and a one-sentence rationale.\n"
             "- `problem_statement` & `architecture_overview`: clear engineering trade-offs, turning points, and control flow.\n"
             "- `tech_stack` & `key_code_highlights`: concrete libraries, patterns, and invariants.\n"
             "- `mermaid_architecture_diagram`: clean Mermaid `flowchart` or `sequenceDiagram` reflecting the real architecture (or null if trivial). Quote any edge labels or node labels containing special characters like `@`, `()`, `[]`, or `/` (e.g. `-->|\"@FeignClient producer\"|`) so the diagram renders cleanly without parser errors.\n"
@@ -241,7 +308,7 @@ def build_auditor_instruction() -> Callable[[ReadonlyContext], str]:
             f"   - Instagram (`ig_script`): {cs.ig_reel_min_sec}–{cs.ig_reel_max_sec}s total (hard max {cs.ig_reel_max_hard_sec}s), natural spoken `voiceover_line` (no mouthful class names/Docker tags read aloud), caption <= {cfg.char_limits.ig_caption_max}.\n"
             f"{repo_audit_rule}"
             "4. Enforce distinct closing roles across platforms: LinkedIn ends with a specific architectural trade-off question; X ends with a crisp one-line engineering rule (NOT a question); Instagram ends with a short save/comment CTA. Reject copy-pasted closing questions!\n"
-            "5. Verify zero banned hype words, correct `content_language`, and full technical truthfulness against `master_article`.\n"
+            "5. Verify zero banned hype words, correct `content_language`, and full technical truthfulness against `master_article` (concrete first-person hands-on context explicitly supplied by the author in `user_brief` is allowed when framed accurately and non-contradictory to the repo).\n"
             "6. If everything passes security and agency quality checks, call `approve_and_exit_loop` immediately.\n"
             "7. Otherwise call `record_qa_feedback` with surgical, actionable fix instructions naming the exact draft key(s) (`linkedin_draft`, `x_draft`, `ig_script`).\n\n"
             "## Deterministic Security Scan Report\n"
@@ -298,6 +365,15 @@ def build_publisher_instruction() -> Callable[[ReadonlyContext], str]:
         cfg = load_runtime_config()
         project_name = ctx.state.get("project_name", "campaign")
         media_bundle = _format_state_json(ctx.state.get("media_bundle"))
+        mode_key, _, auto_selected, rationale = _resolve_effective_story_mode(
+            cfg, ctx, for_tech_writer=False
+        )
+        story_mode_label = f"`{mode_key}`{' (auto-selected)' if auto_selected else ''}"
+        rationale_line = (
+            f"  - Selection rationale: {rationale}\n"
+            if (auto_selected and rationale)
+            else ""
+        )
         return (
             "You are `PublishingHouse`, responsible for executing campaign publication in strict sequential order: LinkedIn -> X -> Instagram.\n"
             f"Current runtime mode: `publisher_mode={cfg.publisher_mode}`, `auto_approval={cfg.auto_approval}`.\n"
@@ -306,13 +382,15 @@ def build_publisher_instruction() -> Callable[[ReadonlyContext], str]:
             "- If `publish_campaign` returns `status='pending_confirmation'`, clearly summarize the preview, remind the reviewer they can inspect visuals in the ADK UI **Artifacts** tab, and ask them to approve or reject.\n"
             "- If `publish_campaign` returns `status='published'`, you MUST produce a comprehensive, structured publication receipt table and summary detailing:\n"
             "  1. Destination platform and channel (e.g., `Postiz -> LinkedIn`, `Postiz -> X`).\n"
-            "  2. Publishing mode (`draft`, `now`, or `scheduled`) and engine (`postiz` or `dry_run`).\n"
+            "  2. Publishing mode (`draft`, `now`, or `scheduled`), engine (`postiz` or `dry_run`), and resolved Story Mode.\n"
             "  3. Submission timestamp and scheduled publish date (UTC & local time).\n"
             "  4. Post ID(s) and Integration ID(s) or file paths returned in `publish_result`.\n"
             "  5. Status of attached visuals (diagrams, code cards).\n"
             "  6. A clear user guidance note explaining where the post was sent and what to do next (e.g., if in `draft` mode: 'İçerik Postiz launches/calendar sekmesine taslak (DRAFT) olarak kaydedildi. Postiz arayüzünden takvimde incelenip doğrudan yayına alınabilir.').\n"
             "- If `publish_campaign` returns `status='cancelled'`, confirm that publishing was aborted safely.\n\n"
             f"## Project: `{project_name}`\n"
+            f"## Story Mode: {story_mode_label}\n"
+            f"{rationale_line}"
             f"## Media Bundle\n{media_bundle}"
         )
 

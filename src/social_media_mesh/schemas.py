@@ -31,6 +31,19 @@ class MasterArticleSchema(BaseModel):
     full_markdown: str = Field(
         description="Complete long-form technical Markdown article with code examples."
     )
+    selected_story_mode: str = Field(
+        default="hero_story",
+        description=(
+            "Canonical story mode key chosen for this campaign (e.g., hero_story, "
+            "builder_log, lessons_learned, contrarian_hook, deep_dive). When active "
+            "story mode is 'auto', pick the single best mode matching the repo and "
+            "Author's Brief; otherwise echo the active requested mode key."
+        ),
+    )
+    story_mode_rationale: str | None = Field(
+        default=None,
+        description="One concise sentence explaining why selected_story_mode fits this repository and brief.",
+    )
 
 
 class LinkedInPostSchema(BaseModel):
