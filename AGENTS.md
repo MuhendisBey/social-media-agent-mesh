@@ -7,6 +7,7 @@ For deep design & GitOps details, see:
 - [docs/architecture.md](docs/architecture.md)
 - [docs/deployment.md](docs/deployment.md)
 - [docs/architectural_decisions.md](docs/architectural_decisions.md)
+- [docs/architectural_roadmap.md](docs/architectural_roadmap.md)
 
 ---
 
