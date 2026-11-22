@@ -128,7 +128,7 @@ def build_linkedin_instruction() -> Callable[[ReadonlyContext], str]:
         cs = cfg.content_strategy
         repo_url = _extract_public_repo_url(cfg, ctx)
         repo_rule = (
-            f"- **Repository Reference Link:** append `Repo: {repo_url}` on its own line near the end of `full_text` (right before hashtags).\n"
+            f"- **Repository Reference Link (Method A):** append `💻 GitHub Repo: {repo_url}` on its own line near the end of `full_text` (separated by blank lines, right before hashtags).\n"
             if repo_url
             else ""
         )
@@ -159,7 +159,7 @@ def build_x_thread_instruction() -> Callable[[ReadonlyContext], str]:
         cs = cfg.content_strategy
         repo_url = _extract_public_repo_url(cfg, ctx)
         repo_rule = (
-            f"- **Repository Link & X Closer Rule:** end the final tweet with a crisp one-line engineering rule/mantra (do NOT end with a question!) followed by `Repo: {repo_url}`. The ENTIRE final tweet INCLUDING the full URL MUST stay strictly <= {cfg.char_limits.x_tweet_max} characters.\n"
+            f"- **Repository Link & X Closer Rule:** end the final tweet with a crisp one-line engineering rule/mantra (do NOT end with a question!) followed by `💻 Repo: {repo_url}`. The ENTIRE final tweet INCLUDING the full URL MUST stay strictly <= {cfg.char_limits.x_tweet_max} characters.\n"
             if repo_url
             else "- **X Closer Rule:** end the final tweet with a crisp one-line engineering rule/mantra (do NOT end with a question — keep X punchy and distinct from LinkedIn!).\n"
         )
@@ -189,7 +189,7 @@ def build_ig_director_instruction() -> Callable[[ReadonlyContext], str]:
         cs = cfg.content_strategy
         repo_url = _extract_public_repo_url(cfg, ctx)
         repo_rule = (
-            f"- **Repository Reference & IG Closer Rule:** end `caption` with a short save/comment CTA (e.g., save this Reel for your next migration) and append `Repo: {repo_url}` right before the hashtags (keep total `caption` <= {cfg.char_limits.ig_caption_max} chars).\n"
+            f"- **Repository Reference & IG Closer Rule:** end `caption` with a short save/comment CTA (e.g., save this Reel for your next migration) and append `💻 Repo: {repo_url}` right before the hashtags (keep total `caption` <= {cfg.char_limits.ig_caption_max} chars).\n"
             if repo_url
             else "- **IG Closer Rule:** end `caption` with a short Instagram-native save/comment CTA (do NOT copy LinkedIn's question).\n"
         )
