@@ -1,5 +1,5 @@
 # `social-media-agent-mesh` Engineering Handbook (`AGENTS.md`)
-*Current Version: `v0.1.0` (Pre-Deployment Baseline) | Status: 18/18 offline tests passing; awaiting live homelab deployment before `v1.0.0`*
+*Current Version: `v1.0.0` (Production Release) | Status: 31/31 offline tests passing; verified & running on live homelab LXC*
 
 This document gives any new engineering or agent session complete context on architecture, invariants, module layout, verified SDK behavior, and next milestones—without exposing secrets or operational endpoints.
 
