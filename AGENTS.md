@@ -1,5 +1,5 @@
 # `social-media-agent-mesh` Engineering Handbook (`AGENTS.md`)
-*Current Version: `v1.1.0` (Production Release) | Status: 35/35 offline tests passing; verified & running on live homelab LXC*
+*Current Version: `v1.1.1` (Production Release) | Status: 37/37 offline tests passing; verified & running on live homelab LXC*
 
 This document gives any new engineering or agent session complete context on architecture, invariants, module layout, verified SDK behavior, and next milestones—without exposing secrets or operational endpoints.
 
@@ -116,6 +116,9 @@ cd social-media-agent-mesh
 
 ## 6. Current Milestone & Next Backlog
 
+- **Completed (`v1.1.1`):**
+  - Added deterministic `sanitize_social_autolinks()` in `tools/publisher_engine.py` applied in `PostizPublisher.publish_linkedin()` and `publish_x()`, inserting Zero-Width Space (`\u200B`) after dots in bare `identifier.tld` tokens so LinkedIn (`lnkd.in`) and X (`t.co`) do not convert code methods/filenames (e.g., `AbstractGatewayFilterFactory.name()`, `thermal_engine.py`) into shortlinks while preserving explicit `http(s)://` URLs and inline Markdown backticks.
+  - `37/37` deterministic offline tests passing (`pytest -v`).
 - **Completed (`v1.1.0`):**
   - Autonomous AI story mode selection (`default_story_mode: "auto"`): `TechWriterAgent` picks the best narrative mode (`selected_story_mode` + `story_mode_rationale`) from the catalog when omitted and propagates it consistently to all downstream agents.
   - Brief-aware smart repository packing (`repo_packer.py`): prioritizes `src/` code over `docs/`, `AGENTS.md`, and `tests/`, boosts Turkish + English keyword matches from `user_brief`, and raises `max_repo_chars` default to `360000`.

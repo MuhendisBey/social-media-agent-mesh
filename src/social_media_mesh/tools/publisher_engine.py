@@ -31,6 +31,36 @@ def _sanitize_slug(name: str) -> str:
     return slug or "campaign"
 
 
+_ZWSP = "\u200B"
+_HTTP_URL_RE = re.compile(r"https?://[^\s<>\"'`\)\]]+", re.IGNORECASE)
+_BARE_DOTTED_TOKEN_RE = re.compile(r"(?<=[A-Za-z0-9_-])\.(?=[A-Za-z]{2})")
+
+
+def sanitize_social_autolinks(text: str) -> str:
+    """Break bare `word.tld` tokens with ZWSP so LinkedIn/X do not auto-link code/filenames.
+
+    Preserves explicit `http://` and `https://` URLs, numeric/version tokens (`v1.1.0`, `0.85`),
+    ellipses (`...`), single-letter abbreviations (`e.g.`), and inline Markdown backticks.
+    """
+    if not text or "." not in text:
+        return text
+
+    parts: list[str] = []
+    last_end = 0
+    for match in _HTTP_URL_RE.finditer(text):
+        if match.start() > last_end:
+            parts.append(
+                _BARE_DOTTED_TOKEN_RE.sub(f".{_ZWSP}", text[last_end : match.start()])
+            )
+        parts.append(match.group(0))
+        last_end = match.end()
+
+    if last_end < len(text):
+        parts.append(_BARE_DOTTED_TOKEN_RE.sub(f".{_ZWSP}", text[last_end:]))
+
+    return "".join(parts)
+
+
 class PublisherInterface(ABC):
     """Strategy interface enforcing strict sequential LinkedIn -> X -> Instagram publishing."""
 
@@ -408,7 +438,10 @@ class PostizPublisher(PublisherInterface):
                 attached_assets.append(candidate)
 
         values: list[dict[str, Any]] = [
-            {"content": campaign.linkedin_draft.full_text, "image": images}
+            {
+                "content": sanitize_social_autolinks(campaign.linkedin_draft.full_text),
+                "image": images,
+            }
         ]
         response, target_date = self._create_post(
             integration_id, values, provider_type="linkedin"
@@ -454,7 +487,10 @@ class PostizPublisher(PublisherInterface):
                 tweet_images.setdefault(last_idx, []).append(diag_uploaded)
 
         values = [
-            {"content": tweet, "image": tweet_images.get(idx, [])}
+            {
+                "content": sanitize_social_autolinks(tweet),
+                "image": tweet_images.get(idx, []),
+            }
             for idx, tweet in enumerate(campaign.x_draft.tweets)
         ]
         response, target_date = self._create_post(

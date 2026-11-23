@@ -23,7 +23,12 @@ from social_media_mesh.schemas import (
 )
 import httpx
 from social_media_mesh.tools.media_engine import ComfyStubEngine
-from social_media_mesh.tools.publisher_engine import DryRunPublisher, PostizPublisher, publish_campaign
+from social_media_mesh.tools.publisher_engine import (
+    DryRunPublisher,
+    PostizPublisher,
+    publish_campaign,
+    sanitize_social_autolinks,
+)
 from social_media_mesh.tools.x_asset_renderer import render_code_card_png
 
 
@@ -344,5 +349,109 @@ def test_postiz_publisher_skips_mmd_and_attaches_png_code_cards(tmp_path: Path) 
     posted_images = mock_requests[0]["posts"][0]["value"][0]["image"]
     assert len(posted_images) == 1
     assert posted_images[0]["id"] == "media-code-card"
+
+
+def test_sanitize_social_autolinks_protects_code_and_preserves_urls_and_backticks() -> None:
+    zwsp = "\u200B"
+
+    # Method name inside backticks gets ZWSP after dot while backticks are preserved
+    method_sample = "The root cause: `AbstractGatewayFilterFactory.name()` derives filter identity"
+    assert (
+        sanitize_social_autolinks(method_sample)
+        == f"The root cause: `AbstractGatewayFilterFactory.{zwsp}name()` derives filter identity"
+    )
+
+    # Filenames, registry hosts, and chained dotted identifiers
+    assert (
+        sanitize_social_autolinks(
+            "Files: thermal_engine.py, README.md, deploy.sh, main.rs, ghcr.io/org/app:v1.1.0, a.io.py"
+        )
+        == (
+            f"Files: thermal_engine.{zwsp}py, README.{zwsp}md, deploy.{zwsp}sh, "
+            f"main.{zwsp}rs, ghcr.{zwsp}io/org/app:v1.1.0, a.{zwsp}io.{zwsp}py"
+        )
+    )
+
+    # Explicit HTTP(S) URLs stay completely free of ZWSP
+    url_sample = (
+        "Repo: https://github.com/MuhendisBey/homelab-agent-mesh "
+        "Code: https://github.com/MuhendisBey/repo/blob/main/src/app.py "
+        "Legacy: http://example.com/a.py"
+    )
+    sanitized_urls = sanitize_social_autolinks(url_sample)
+    assert zwsp not in sanitized_urls
+    assert sanitized_urls == url_sample
+
+    # Non-domain dots stay completely untouched
+    untouched = "Numbers 0.85 and 3.12, version v1.1.0, IP 192.0.2.10, range start..end..., e.g., i.e., .env, .gitignore. It works. Next line."
+    assert sanitize_social_autolinks(untouched) == untouched
+
+    # Idempotency: running twice produces identical text
+    combined = (
+        f"{method_sample} in thermal_engine.py — v1.1.0 (0.85) e.g. "
+        "https://github.com/MuhendisBey/homelab-agent-mesh"
+    )
+    once = sanitize_social_autolinks(combined)
+    twice = sanitize_social_autolinks(once)
+    assert twice == once
+
+
+def test_postiz_publisher_sanitizes_linkedin_and_x_autolinks_without_stripping_backticks(
+    tmp_path: Path,
+) -> None:
+    zwsp = "\u200B"
+    campaign = _make_sample_campaign(tmp_path)
+    li_url = "https://github.com/MuhendisBey/springcloudgateway-filtering-zuulproxy-example"
+    x_url = "https://github.com/MuhendisBey/repo"
+
+    campaign.linkedin_draft.full_text = (
+        "The root cause: `AbstractGatewayFilterFactory.name()` in `thermal_engine.py`\n\n"
+        f"💻 GitHub Repo: {li_url}"
+    )
+    campaign.x_draft.tweets = [
+        f"1/ Watch out for `AbstractGatewayFilterFactory.name()` and `README.md` — Repo: {x_url}"
+    ]
+
+    mock_requests: list[dict[str, Any]] = []
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/upload"):
+            return httpx.Response(200, json={"id": "media-1", "path": "https://cdn.test/card.png"})
+        if url.endswith("/posts"):
+            data = json.loads(request.content)
+            mock_requests.append(data)
+            return httpx.Response(201, json=[{"id": f"post-{len(mock_requests)}", "state": "DRAFT"}])
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(mock_handler))
+    publisher = PostizPublisher(
+        base_url="https://postiz.test/api/public/v1",
+        api_key="mock_test_key",
+        post_type="draft",
+        integration_ids={"linkedin": "int-li-1", "x": "int-x-1"},
+        client=client,
+    )
+
+    publisher.publish_all(campaign, enabled_channels=["linkedin", "x"])
+    assert len(mock_requests) == 2
+
+    li_content = mock_requests[0]["posts"][0]["value"][0]["content"]
+    assert f"`AbstractGatewayFilterFactory.{zwsp}name()`" in li_content
+    assert f"`thermal_engine.{zwsp}py`" in li_content
+    assert li_url in li_content
+    assert zwsp not in li_content.split(li_url, maxsplit=1)[1]
+
+    x_content = mock_requests[1]["posts"][0]["value"][0]["content"]
+    assert f"`AbstractGatewayFilterFactory.{zwsp}name()`" in x_content
+    assert f"`README.{zwsp}md`" in x_content
+    assert x_url in x_content
+
+    # DryRunPublisher leaves campaign_preview.md clean without ZWSP
+    dry_result = DryRunPublisher(output_base_dir=tmp_path / "dry").publish_all(campaign)
+    preview_text = Path(dry_result["preview_path"]).read_text(encoding="utf-8")
+    assert zwsp not in preview_text
+    assert "`AbstractGatewayFilterFactory.name()`" in preview_text
+
 
 
